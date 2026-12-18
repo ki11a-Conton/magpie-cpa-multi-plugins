@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "package": "@cpa/cpa-multi-plugins",
+      "name": "CPA 多供应商 CPA Multi-Provider",
+      "providers": [
+        "cpa-mimo",
+        "cpa-qoder",
+        "cpa-trae",
+        "cpa-workbuddy",
+        "cpa-zcode"
+      ],
+      "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABL0lEQVR42u2bQQrCMBBFc4TeIN3mBDmDu7pyJXbrrjfzGIIgOUKP0CNEAhWLtNYaJTbzAn8r859NJoE/Si1c2thSG9toY0/aWKeN9Ynl+lpCTaX61dLG1n9i+B0g9TeNV9rYdgXGnxVqrmKMF/2n5Veu4KH4xLzLwPxwWxRLzHcZmb+rm4WQ4T+/7EvIZM/PngmvTnsvRNUYgFYQgHbskuOFqR4CcAIBuOHd3gtVqfpHhFQAjZTWN90She7/xzkQ8wOb7d7vDsekCjXEeIgCcL5cfeoVagAAAAAAAACkAJCDAAAAAACAtwBtEAAAAAAAAEAb5CIEAAAAAAC0QQAAAAAAAICst4D4gIT4iIz4kJTsmJz4oCRRWcLSxOUZmGBkhqEpxuYYnGR0luFpmePzN7wJkHnuFgESAAAAAElFTkSuQmCC",
+      "summary": {
+        "en": "The cpa-multi-plugins provider family (Xiaomi MiMo, Qoder, Trae, Tencent CodeBuddy/WorkBuddy, ZCode) ported from CLIProxyAPI's Go plugin ABI to magpie's provider hooks: sign in with each vendor's own flow, list models, chat over SSE, read quota. One named export per provider, so they appear as separate cards.",
+        "zh": "把 cpa-multi-plugins 这一族供应商（小米 MiMo、Qoder、Trae、腾讯 CodeBuddy/WorkBuddy、ZCode）从 CLIProxyAPI 的 Go 插件 ABI 移植成 magpie 的供应商钩子：用各家自己的流程登录、列模型、走 SSE 对话、读额度。一个具名导出对应一张卡，互不覆盖。"
+      }
+    }
+  ]
+}

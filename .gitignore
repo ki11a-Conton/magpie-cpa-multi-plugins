@@ -1,0 +1,13 @@
+node_modules/
+*.tgz
+!dist/*.tgz
+*.log
+
+# 本机调试产物（不要进包）
+.probe*.mjs
+.frames-*.json
+.probe-session.json
+.cookie.tmp
+
+# 上游只读快照：不参与打包与 lint，但保留在工作区里当事实来源
+upstream/

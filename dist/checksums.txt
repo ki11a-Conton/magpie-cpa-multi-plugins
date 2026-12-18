@@ -1,0 +1,3 @@
+b85f7199f3bdda98cf88454dc8a72cec07b9016327f5eefe3875339b81389fe8  cpa-multi-plugins-0.6.12-plugin.zip
+482f09c68d1e31ea2adae61bde22f037917f970ad9469389658ca454cc3d54c2  cpa-multi-plugins-0.6.12-source.zip
+774a300b660dd5c3460d313e166e251e4f98810901ab16eb2f050e30d55c4555  cpa-multi-plugins-0.6.12.tgz

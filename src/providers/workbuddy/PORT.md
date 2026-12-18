@@ -1,0 +1,110 @@
+# workbuddy → magpie 移植台账
+
+源：`upstream/cpa-multi-plugins/plugins/workbuddy`（Go，只读）
+产物：`src/providers/workbuddy/**`，provider id `cpa-workbuddy`，显示名 `CPA CodeBuddy`
+测试：`tests/workbuddy-plugin.test.mjs`、`tests/workbuddy-chat.test.mjs`、`tests/workbuddy-errors.test.mjs`（共 29 条，全部假 fetch，不出网）
+
+---
+
+## 一、逐文件对应
+
+| 本目录 | 源文件（行号） | 移植了什么 | 没移植什么 |
+|---|---|---|---|
+| `context.mjs` | `main.go:78-106`、`billing.go:19-66`、`usage_config.go:434-453` | 三个 realm（cn / global / intl）的网关、Origin、X-Domain、billing 座位；`regionOf` / `regionFromDomain` / `platformOf` 的判定顺序 | 面板里的 `login_region` / `login_platform` 下拉框（magpie 用登录按钮表达，见下） |
+| `headers.mjs` | `main.go:549-674`（commonHeaders / backendHeaders / applyPlatformHeaders / applyRealmHeaders）、`billing.go:168-193`、`models.go:698-722` | 四套头：登录 / 聊天 / 计费 / `/v3/config` 探测。含 Intl 头覆盖、IDE 血统头、`X-Conversation-*` 三兄弟 | 无 |
+| `payload.mjs` | `payload.go:25-81`（`prepareUpstreamBody` 单 pass） | ①`stream:true` ②`tool_choice` 对象→字符串、`none` 删 tools ③`developer`→`system`、脏 tool_call / 孤儿 tool 结果剔除 ④system 里的被封杀模板串替换 + `reasoning_effort` 镜像 + hy3/hy4 思考等级 ⑤历史 reasoning 折进 `<thought>` ⑥Global/Intl 首条补 system ⑦`max_completion_tokens`→`max_tokens` | `payload.go:551-837` 里给测试/其它调用点留的单步函数（`normalizeToolsForUpstream` 等）——功能已含在单 pass 里 |
+| `stream.mjs` | `stream.go:213-460`（pump / head gate）、`stream.go:782-821`（`workBuddyStreamFrame`）、`stream.go:589-747`（aggregate） | OpenAI SSE 规整、首帧守卫（错误在正文前 → 真状态码）、空流守卫、非流式聚合、tool_call delta 合并 | `streamHeadTimeout` 的时间预算（改成「读到第一段正文或错误」为止）、`astream` 异步推流到宿主的桥（magpie 的 loader 直接返回 Response） |
+| `errors.mjs` | `chat_error.go:35-436`、`model_ratelimit.go:38-242` | 11102 / 11115 / 11128 / 413 / 裸 403(WAF) / 401 / 402 / 429 / 6004 / 5xx 的分级与文案；6004 的 `(uid, model)` 注册表（带声明式重置时刻、本地快速失败） | 宿主的按状态冷却（`statusError.StatusCode()`）——magpie 自己按状态码做 |
+| `login.mjs` | `oauth.go:141-461` | state 轮询登录、账号端点重试（400/800ms）、uid 从 JWT claims 兜底、`accountId` 只放昵称不编造 | 登录态持久化到 `workbuddy.json`（宿主负责）、cookie jar（Node fetch 无共享 jar；state 本身足够） |
+| `refresh.mjs` | `keepalive.go:72-101`（`refreshCall`） | `X-Refresh-Token` 头续期、`X-Auth-Refresh-Source: workbuddy`、合并语义回传 metadata、4xx/业务码 → `signIn: expired` | 22 小时定时保活（`keepaliveHours`）——宿主自己会在到期前调 `refresh` |
+| `models.mjs` | `models.go:660-1047`（`/v3/config` 双身份探测 + nonChat 过滤 + 能力映射）、`models.go:1133-1241` | 双 UA（IDE / CLI）并集、`nonChatModel` 四条过滤、context/output/vision/reasoning 能力映射、快照降级 | enterprise 端点（`/console/enterprises/personal/models`）的**排序权威**那一路（见 §三） |
+| `usage.mjs` | `billing.go:477-617`（`packageRemainUsed` + `fetchUserResource`） | 资源包三组口径的合并（周期优先 / 终身兜底）、`used = max(reported, size-remain)`、签到加包不算负消耗、金额换算成 magpie 的 amount+limit 窗口 | 多包逐条展示（只给主窗口 + 包数）、`/v2/billing/meter/checkin-activity-status` 的签到状态（T2 见 §三） |
+| `util.mjs` | `oauth.go:432-461`、`redact.go` | JWT 取 uid、宽松数字/字符串、截断 | 无 |
+
+---
+
+## 二、T1 完成度
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| `config` + 静态模型表 | ✅ | 6 条引导模型（`context.mjs`），对象形状、`modalities` 数组 + `tool_call`；未登录也有内容 |
+| 登录 | ✅ | 三个按钮：CodeBuddy CN（CLI 平台）/ WorkBuddy CN（workbuddy 平台）/ CodeBuddy Intl（IDE 平台）。`authorize()` 只等一次**本地 bind**：auth/state 在后台发起，浏览器先打开本机落地页 `/start`，落地页再 302 到服务端发的 authUrl；轮询与取账号全在 `callback()` |
+| 续期 | ✅ | `POST {base}/v2/plugin/auth/token/refresh`，凭证走 `X-Refresh-Token`，串行（`createRefreshLock`），合并语义 |
+| 请求路径 | ✅ | `/chat/completions` → 上游 `/v2/chat/completions`：body 白名单改写 + 四套头 + 首帧守卫 + SSE/聚合双形态 |
+| 错误分级 | ✅ | 11102→404（模型级）、6004→403（模型级 + 快速失败）、11115/11128/413/WAF→400（请求级）、401→401、402→402、5xx→本地重试后 503 + `X-Upstream-Status` |
+| SSE 转换 | ✅ | 上游本身就是 OpenAI SSE；这里做的是**规整 + 守卫**（错误帧、空流、裸 JSON 行）与 tool_call 合并 |
+| 模型目录 | ✅（单路） | `/v3/config` 实时拉 + 双身份并集 + 快照降级 + 静态兜底 |
+| 额度 | ✅ | `get-user-resource` 资源包 → 一条带 `used` 的窗口（`amount` + `limit`），无容量时给 `error` + 空窗口 |
+
+---
+
+## 三、未移植清单（明确不做，或只做了一半）
+
+| 源文件 / 功能 | 状态 | 为什么 |
+|---|---|---|
+| `models.go:441-660` enterprise 端点（`/console/enterprises/personal/models`） | ❌ 只做一半 | 它提供的是**排序权威 + cli agent 名单**，能力字段仍要被 `/v3/config` 覆盖。只走 `/v3/config` 拿到的 roster 已包含全部可选模型，少的是「官方客户端的排序」。补它的收益是顺序更像官方，风险是多一条会 500 的路径 |
+| `checkin.go`、`credits_handler.go`（签到 / 领试用 / 兑换） | ❌ T2 未做 | 有端点但需要 `(uid, device)` 维度的去重与「今日是否已领」状态机；本轮优先把对话打通。`config` 里没声明 `checkin`，宿主不会显示签到按钮 |
+| `taskcenter.go`、`task_auto.go`、`task_chat.go`、`task_events.go`、`school.go`、`growth.go`、`claim*.go` | ❌ T3 | 活动/任务/学院/裂变，宿主没有对应 UI，属于「面板与后台任务」那一类 |
+| `panel.html`、`panel.go`、`management.go`、`host_bridge.go`、`lifecycle.go` | ❌ T3 | magpie 自己画面板与卡片 |
+| `cooldown.go`、`scheduler.go`、`policy.go`、`proxy_policy.go`、`net_dial.go`、`keepalive.go` 的主体 | ❌ 宿主已做 | 多账号冷却/调度/拨号策略/保活定时器都由 magpie 承担；插件只保留单账号的「这个错误算谁的」 |
+| `adopt.go`、`authfile.go`、`auth_persistence.go`、`models_persist.go`、`pending_persist.go` | ❌ 宿主已做 | 账号文件读写与迁移由 magpie 负责 |
+| 模型别名（`oauth-model-alias` / `resolveUpstreamModel`） | ❌ 未做 | 宿主侧有别的机制；源的别名表来自 CPA 配置，magpie 没有等价输入 |
+| `intlAliasDisplayNames` + `learnedRealModel`（Intl 别名友好名 / 学习真实模型） | ❌ 未做 | 纯展示润色 + 需要跨请求累计；不影响可用性 |
+
+---
+
+## 四、实测依据 / 验证 / 脆弱点
+
+### 依据
+- 协议事实：`docs/PROTOCOL.md` §codebuddy-cn、§codebuddy-intl、§workbuddy（端点/头/body/字段/6004 语义）
+- 代码事实：`main.go:78-106,549-674`、`oauth.go:141-461`、`keepalive.go:72-101`、`payload.go:25-383,393-519,705-812`、`chat_error.go:35-436`、`model_ratelimit.go:38-242`、`models.go:660-1241`、`billing.go:140-617`
+- 真实载荷样本：`*_test.go`（`models_v3_test.go` 的能力字段、`model_ratelimit_test.go` 的 6004 文案、`oauth_login_*_test.go` 的登录响应形状）
+
+### 验证
+```bash
+node --test tests/workbuddy-plugin.test.mjs tests/workbuddy-chat.test.mjs tests/workbuddy-errors.test.mjs
+node scripts/check.mjs
+```
+测试全程假 `fetch`：不联网、不写盘（额度缓存只在内存，测试里 `clearUsageCache()`）。
+
+### 已知脆弱点（上游一收紧就会失效的地方）
+1. **`/v3/config` 的 UA**：`CodeBuddyIDE/4.12.0`（IDE 身份）与 `CLI/2.63.2`（CLI 身份）是 2026-09 实测值；版本落后只会在 Global/Intl 少几个模型（缩减表），不会报错。
+2. **`X-Conversation-*` 三兄弟**：Global/Intl 网关 2026-10 起要求它们存在，缺了回 11128。若上游改成校验**跨轮连续性**，随机 id 会失效。
+3. **11128 模板串词表**（`payload.mjs` 的 `BLOCKED_PATTERNS`）：这是内容过滤的黑名单，上游改词表就得跟着改；命中与否只表现为 400/空流，不会在日志里明说。
+4. **6004 文案里的重置时刻格式**（`将于 YYYY-MM-DD HH:MM:SS UTC+8 重置`）：正则只认这个形状；改了口径就只能退 1 分钟默认窗口。
+5. **CN 登录的 `platform`**：默认 `CLI`（源里 `currentLoginPlatform()` 的默认），WorkBuddy 客户端谱系用 `workbuddy`。如果厂商收紧到只认 `workbuddy`，CN 第一个按钮会失败、第二个仍然可用。
+6. **`X-Product: SaaS` / `X-IDE-Version` 等画像头**：任何一次官方客户端升级都可能改版本号；这些是「像不像官方客户端」的输入，退化表现通常是 401/11128 而不是明确报错。
+
+---
+
+## 2026-12 同步（workbuddy 0.9.68 / 官方 5.13.1）
+
+- 版本串：官方桌面 5.13.1 / CLI 2.185.0；新增 X-Agent-Core、X-Agent-Runtime、X-Agent-Type、
+  X-Tenant-Id/X-No-Tenant-Id；CN 的 message-id 变 32-hex，X-Request-ID 与 message-id 同值。
+- `payload.mjs`：onlyReasoning 模型的 reasoning_effort 默认值（11 个 family）、reasoning_content
+  回填、cache_retention 默认 long、历史 reasoning 折叠改 opt-in、11-18 累积脱敏三句、
+  带横线 11-128 识别。
+- 未移植：`fingerprint.go` 的 TLS ClientHello 指纹（Chrome_133，依赖 tls-client；零 npm 依赖
+  约束下 Node 内置 fetch 无法复现）、`debug_dump.go`、CPA 面板/调度/账号池。
+
+
+---
+
+## 2026-12-18 社区额度同步（对照 magpie-community workbuddy 0.2.75）
+
+- usage 主路径改用 `/billing/meter/get-user-resource-summary` + WorkBuddy meter 头；
+- CreditGroups 拆 Credits / Extra credits / Total credits（前两条 aside）+ Prepaid；
+- enterprise meter 与旧 `/v2` 明细作为降级；图标改 magpie 内置 `workbuddy-color`。
+
+
+---
+
+## 2026-12-18 提示词缓存：会话 id 必须稳定
+
+- 实测：每次新 X-Conversation-ID → cache hit=0、credit 0.09；
+  复用同一套 → hit=2304/2433、credit 0.01（贵 9 倍的差别）。
+- `conversation.mjs`：入站 session 头 → 第一条 user 消息 → 按账号稳定；
+  每账号 salt 落盘，重启后同一条对话 id 不变；同一次发送的多步共用 request id。
+- `normalizeUsageFrame` 补上 `prompt_tokens_details.cached_tokens` /
+  `cache_write_tokens`（含 `cache_miss_tokens`、`credit`），否则命中也不可见。
+- 依据：magpie-community/plugins packages/workbuddy（会话 id 口径）。
