@@ -149,3 +149,12 @@ node scripts/check.mjs
   成功则落盘复用（`~/.cache/magpie/trae-device/`），失败记 blocked 不再重试。
 - 实测：7/7 账号 4011 → 修复后 5 个立刻 200；剩余属纯账号拒绝（plugins#2409 类）。
 - 依据：magpie-community/plugins packages/trae README（0.2.71 起 15/64）。
+
+
+---
+
+## 2026-12-19 签到重试
+
+- 9074「当前参与用户太多」是瞬时的：换新 16 位 deviceId 重试可成功（实测 2/3）。
+- checkinHook 最多 3 轮；9074 / EPROTO / ECONNRESET / TLS 瞬断重试；1001 不重试。
+- 旧 429 limit-notices 是 12-18 4011 的遗留，已清理。

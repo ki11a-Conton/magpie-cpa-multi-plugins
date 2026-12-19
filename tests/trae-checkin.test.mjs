@@ -86,8 +86,36 @@ test("trae checkin: 全 9074 时保留 9074 原文，不尝试 Bearer、不被 1
     assert.equal(out.outcome, "failed")
     assert.match(out.message, /9074/)
     assert.match(out.message, /当前参与用户太多/)
-    assert.equal(fake.calls.length, 3, "三个 req_source 各试一次，不再对 9074 试 Bearer")
+    // 9074 是瞬时“参与人数过多”：每轮 3 个 req_source 各一次、不试 Bearer；最多 3 轮
+    assert.equal(fake.calls.length, 9, "3 个 req_source × 3 轮（每轮换新设备号）")
     assert.ok(fake.calls.every((c) => String(c.headers.authorization).startsWith("Cloud-IDE-JWT ")))
+    const dids = new Set(fake.calls.map((c) => c.headers["x-device-id"]))
+    assert.equal(dids.size, 3, "每轮必须换新的 16 位设备号")
+  } finally {
+    fake.restore()
+  }
+})
+
+test("trae checkin: 9074 第一轮被拒，换新设备号重试后签到成功", async () => {
+  let round1 = 0
+  const fake = installFetch((call, n) => {
+    if (round1 < 3) {
+      round1++
+      return json({ code: 9074, message: "当前参与用户太多，请稍后再试" })
+    }
+    if (String(call.url).endsWith("/status")) {
+      return json({ code: 0, enable: true, checked_in: false, did_checked_in: false, credits: 50, extra_credits: 100 })
+    }
+    if (String(call.url).endsWith("/claim")) return json({ code: 0, message: "success" })
+    return json({ code: 0, enable: true, checked_in: true, did_checked_in: true, credits: 50, extra_credits: 100 })
+  })
+  try {
+    const out = await checkinHook()(async () => AUTH)
+    assert.equal(out.outcome, "claimed")
+    assert.equal(fake.calls.length, 6, "第一轮 3 个 req_source + 第二轮 status/claim/回查")
+    const firstRoundDid = fake.calls[0].headers["x-device-id"]
+    const secondRoundDid = fake.calls[3].headers["x-device-id"]
+    assert.notEqual(firstRoundDid, secondRoundDid, "重试轮必须换新设备号")
   } finally {
     fake.restore()
   }

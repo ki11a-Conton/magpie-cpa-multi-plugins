@@ -1,3 +1,3 @@
-1a8e57b3a18eb33a22a727c9e2ff7f9e71854702407bfc15ecd0499107dbca8a  cpa-multi-plugins-0.6.13-plugin.zip
-ed45929b256f4c3eae566c307c39d8694437ea1eb73007272894ba97a4cca9b9  cpa-multi-plugins-0.6.13-source.zip
-20641cf9c508ba634c4ce1a2c65201617444c9454bd32d864da81697c45aa17d  cpa-multi-plugins-0.6.13.tgz
+e05fcb78bea2e4e86225541b18b2c742ae448984448630b9cda6cb6a8ab2a46b  cpa-multi-plugins-0.6.14-plugin.zip
+9965035bbc4ce0cc1a11d25eb9abd19604e58d3cc072df31616ab55ad8b4311b  cpa-multi-plugins-0.6.14-source.zip
+5f0f47b0e85e98e52fbe39be4989ff49ea9981f658add2fc3a906403c074959c  cpa-multi-plugins-0.6.14.tgz

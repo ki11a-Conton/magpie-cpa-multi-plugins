@@ -123,63 +123,82 @@ async function ugProbe(auth, path, variant, deviceId) {
 export function checkinHook() {
   return async (getAuth) => {
     const auth = await getAuth()
-    const access = String(auth?.access ?? auth?.key ?? "").trim()
-    if (!access) return { outcome: "failed", message: "尚未登录，无法签到" }
-
-    const variant = variantOf(auth)
-    // Intl 没有走 api.trae.cn 的每日签到活动（Go 源的签到是 CN 平面），不编造。
-    if (variant === "intl") {
-      return { outcome: "inactive", message: "Trae Intl（trae.ai）没有每日签到活动" }
+    let last
+    // 2026-12-19 实测：9074「当前参与用户太多」是瞬时的，换新 deviceId 再试可成功；
+    // 主账号今天失败是 EPROTO（代理/TLS 瞬断），重试即可。
+    // 每轮都铸新的 16 位 deviceId；1001 登录失效等真错误不重试。
+    for (let round = 1; round <= 3; round++) {
+      last = await runCheckin(auth)
+      if (last.outcome === "claimed" || last.outcome === "done" || last.outcome === "inactive") return last
+      const msg = String(last.message ?? "")
+      const retryable = /9074/.test(msg) || (last.outcome === "failed" && TRANSIENT_CHECKIN.test(msg))
+      if (!retryable || round === 3) return last
+      await new Promise((r) => setTimeout(r, round === 1 ? 1200 : 2200))
     }
-
-    const deviceId = newCheckinDeviceId()
-
-    // ① 查状态：enable && !checked_in && !did_checked_in 才可领
-    const status = await ugProbe(auth, EP_STATUS, variant, deviceId)
-    if (status.network || status.http) {
-      return { outcome: "failed", message: `签到状态查询失败：${status.message}` }
-    }
-    if (status.code !== 0) {
-      return { outcome: "failed", message: `签到状态查询失败（code=${status.code}）：${status.message || "未知错误"}` }
-    }
-
-    if (status.checkedIn || status.didCheckedIn) {
-      return {
-        outcome: "done",
-        credit: status.credits + status.extraCredits || undefined,
-        message: `今天已签到（本日奖励 ${status.credits + status.extraCredits} credits）`,
-      }
-    }
-    if (!status.enable) {
-      return { outcome: "inactive", message: "该账号没有开启每日签到活动" }
-    }
-
-    // ② 签到
-    const claim = await ugProbe(auth, EP_CLAIM, variant, deviceId)
-    if (claim.network || claim.http) {
-      return { outcome: "failed", message: `签到请求失败：${claim.message}` }
-    }
-
-    if (claim.code === 0) {
-      // 成功判定要配合 status 回查（client.go NewCheckinDeviceID 的幂等陷阱）：
-      // 任何 device_id 的 claim 都返回 code:0，所以再查一次 status 确认 checked_in。
-      const confirm = await ugProbe(auth, EP_STATUS, variant, deviceId)
-      const got = (confirm.credits || status.credits) + (confirm.extraCredits || status.extraCredits)
-      const reallyChecked = confirm.code === 0 && (confirm.checkedIn || confirm.didCheckedIn)
-      return {
-        outcome: "claimed",
-        credit: got || status.credits + status.extraCredits || undefined,
-        message: reallyChecked
-          ? `签到成功，+${got} credits（基础 ${confirm.credits || status.credits} + 加码 ${confirm.extraCredits || status.extraCredits}）`
-          : `签到请求已接受（code=0），今日奖励 ${got} credits`,
-      }
-    }
-
-    // 业务软失败：已签（9074 在探测里已换过组合，到这里是真拒）
-    if (claim.code === 9074) {
-      return { outcome: "failed", message: `签到被活动校验拒绝（9074）：${claim.message || "请稍后再试，或去官方客户端手动签到"}` }
-    }
-
-    return { outcome: "failed", message: `签到失败：${claim.message || `code=${claim.code}`}` }
+    return last
   }
+}
+
+const TRANSIENT_CHECKIN = /EPROTO|ECONNRESET|TLS handshake|socket|timed? ?out|fetch failed|ECONNREFUSED|EAI_AGAIN|ENOTFOUND/i
+
+/** 单轮签到（一次 status → claim → 回查；同一轮内共用同一个设备号）。 */
+async function runCheckin(auth) {
+      const access = String(auth?.access ?? auth?.key ?? "").trim()
+      if (!access) return { outcome: "failed", message: "尚未登录，无法签到" }
+
+      const variant = variantOf(auth)
+      // Intl 没有走 api.trae.cn 的每日签到活动（Go 源的签到是 CN 平面），不编造。
+      if (variant === "intl") {
+        return { outcome: "inactive", message: "Trae Intl（trae.ai）没有每日签到活动" }
+      }
+
+      const deviceId = newCheckinDeviceId()
+
+      // ① 查状态：enable && !checked_in && !did_checked_in 才可领
+      const status = await ugProbe(auth, EP_STATUS, variant, deviceId)
+      if (status.network || status.http) {
+        return { outcome: "failed", message: `签到状态查询失败：${status.message}` }
+      }
+      if (status.code !== 0) {
+        return { outcome: "failed", message: `签到状态查询失败（code=${status.code}）：${status.message || "未知错误"}` }
+      }
+
+      if (status.checkedIn || status.didCheckedIn) {
+        return {
+          outcome: "done",
+          credit: status.credits + status.extraCredits || undefined,
+          message: `今天已签到（本日奖励 ${status.credits + status.extraCredits} credits）`,
+        }
+      }
+      if (!status.enable) {
+        return { outcome: "inactive", message: "该账号没有开启每日签到活动" }
+      }
+
+      // ② 签到
+      const claim = await ugProbe(auth, EP_CLAIM, variant, deviceId)
+      if (claim.network || claim.http) {
+        return { outcome: "failed", message: `签到请求失败：${claim.message}` }
+      }
+
+      if (claim.code === 0) {
+        // 成功判定要配合 status 回查（client.go NewCheckinDeviceID 的幂等陷阱）：
+        // 任何 device_id 的 claim 都返回 code:0，所以再查一次 status 确认 checked_in。
+        const confirm = await ugProbe(auth, EP_STATUS, variant, deviceId)
+        const got = (confirm.credits || status.credits) + (confirm.extraCredits || status.extraCredits)
+        const reallyChecked = confirm.code === 0 && (confirm.checkedIn || confirm.didCheckedIn)
+        return {
+          outcome: "claimed",
+          credit: got || status.credits + status.extraCredits || undefined,
+          message: reallyChecked
+            ? `签到成功，+${got} credits（基础 ${confirm.credits || status.credits} + 加码 ${confirm.extraCredits || status.extraCredits}）`
+            : `签到请求已接受（code=0），今日奖励 ${got} credits`,
+        }
+      }
+
+      // 业务软失败：已签（9074 在探测里已换过组合，到这里是真拒）
+      if (claim.code === 9074) {
+        return { outcome: "failed", message: `签到被活动校验拒绝（9074）：${claim.message || "请稍后再试，或去官方客户端手动签到"}` }
+      }
+
+      return { outcome: "failed", message: `签到失败：${claim.message || `code=${claim.code}`}` }
 }
