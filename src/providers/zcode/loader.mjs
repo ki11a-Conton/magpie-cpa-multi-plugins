@@ -225,11 +225,38 @@ export function loaderHook() {
           } catch {
             requestedModel = ""
           }
-          if (requestedModel && (await startPlanEligible(auth, requestedModel))) {
-            const sp = await startPlanChat(auth, prepared.body, { signal: init?.signal })
-            releaseOnce()
-            if (sp.response?.ok) return sp.response
-            return errorResponse(sp.response?.status ?? 502, sp.errorText ?? "")
+          if (requestedModel) {
+            let eligible
+            try {
+              eligible = await startPlanEligible(auth, requestedModel)
+            } catch {
+              eligible = undefined
+            }
+            // eligible === undefined：余额没读到（瞬断），不能直接当作无 Start Plan；
+            // 先试 Start Plan，失败再回退 coding 路径。
+            // eligible === true：确定有 Start Plan，则**不要**在 Start Plan 失败时回退
+            // coding 路径——coding 会回 1113 并显示成 403「没有资源包」，掩盖真实原因
+            // （例如 Start Plan 的 3008 并发限流）。
+            if (eligible !== false) {
+              try {
+                const sp = await startPlanChat(auth, prepared.body, { signal: init?.signal })
+                if (sp.response?.ok) {
+                  releaseOnce()
+                  return sp.response
+                }
+                if (eligible === true) {
+                  releaseOnce()
+                  return errorResponse(sp.response?.status ?? 502, sp.errorText ?? "")
+                }
+                // undefined：Start Plan 未成功 → 继续走 coding 路径兜底
+              } catch (err) {
+                if (eligible === true) {
+                  releaseOnce()
+                  throw err
+                }
+                /* undefined：网络/转换失败 → 继续走 coding 路径兜底 */
+              }
+            }
           }
 
           let response = await globalThis.fetch(input, requestInit)

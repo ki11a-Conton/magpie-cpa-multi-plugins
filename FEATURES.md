@@ -904,3 +904,30 @@ anthropic_sse.go / system_prompt.go）：
   （同轮 status→claim→回查仍共用同一个设备号。）
 - 新增 1 条 9074 重试测试，更新全 9074 断言；全量 **436 / 436 / 0**。
 - 清理了 `limit-notices.json` 中 5 个 cpa-trae 账号的旧 429 通知（保留其它 provider）。
+---
+
+## 0.6.15：Start Plan 403 修复 + 流取消（2026-12-19）
+
+用户反馈 cpa-zcdoe 账号有 Start Plan 的 GLM-5.4 token，但调用显示 403。
+
+查证：
+
+- 23:43:14 的记录：主账号 `0e1b2a2a` 收到
+  `1113 no resource package`（403），随后 magpie handed_on 给 jo6za5 成功；
+  当时主账号 Start Plan 实际剩余 **24,463,998 token**（用了 75.5M），并非没额度。
+- 403 文本来自 coding-plan 路径；说明这次请求没走 Start Plan。原因是
+  `startPlanEligible()` 在**读余额失败（瞬断）时把 false 缓存了 60 秒**，后续请求
+  直接掉到 coding 路径回 1113。
+- 另外部分账号偶发 Start Plan `3008 进行中的请求过多`：除网关并发外，我们的
+  Start Plan 流式响应在下游取消（DSH 超时/断连）时没有取消上游 body，可能泄漏
+  in-flight 计数。
+
+本版：
+
+- `startPlanEligible` 三态：true / false / **undefined（没读到）**；网络错误与
+  HTTP 非 2xx 不再缓存成 false，5 秒后可重试。
+- loader：unknown 时先试 Start Plan、失败再回退 coding；`eligible===true` 时
+  Start Plan 失败不再回退 coding（避免 3008 被掩盖成 403/1113）。
+- `anthropicStreamToOpenAI` 改为自带 ReadableStream，`cancel()` 把上游 reader
+  取消，释放 Start Plan 网关 in-flight。
+- 新增 2 条测试（unknown 不缓存 / 流取消传导）；全量 **437 / 437 / 0**。

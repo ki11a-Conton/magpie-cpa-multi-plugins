@@ -138,6 +138,30 @@ test("startplan: 流式 Anthropic SSE → OpenAI SSE（文本与结束帧带 usa
   assert.match(text, /data: \[DONE\]/)
 })
 
+test("startplan: 下游取消流时会取消上游请求（防止 3008 in-flight 泄漏）", async () => {
+  let upstreamCanceled = false
+  const encoder = new TextEncoder()
+  const upstream = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode('event: message_start\ndata: {"type":"message_start","message":{"id":"msg-c","model":"glm-5.4","usage":{"input_tokens":1}}}\n\n'),
+        )
+      },
+      cancel() {
+        upstreamCanceled = true
+      },
+    }),
+    { status: 200, headers: { "content-type": "text/event-stream" } },
+  )
+  const res = anthropicStreamToOpenAI(upstream, "glm-5.4")
+  const reader = res.body.getReader()
+  await reader.read()
+  await reader.cancel("client gone")
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(upstreamCanceled, true, "下游 cancel 必须传导到上游 body")
+})
+
 test("startplan: 资格判断——生效且覆盖模型才走 Start Plan", async () => {
   clearStartPlanCache()
   const original = globalThis.fetch
@@ -174,6 +198,18 @@ test("startplan: 资格判断——生效且覆盖模型才走 Start Plan", asyn
     payload.data.plans[0].entitlements[0].effective_at = now - 10
     payload.data.balances = [{ plan_id: "zai-v3-start-plan-1218-e38c", total_units: 100, remaining_units: 0 }]
     assert.equal(await startPlanEligible(AUTH, "glm-5.4"), false)
+    clearStartPlanCache()
+
+    // 余额读取失败 → undefined（不能缓存成 false，否则 60 秒内全掉到 coding 路径回 403）
+    globalThis.fetch = async () => {
+      throw Object.assign(new Error("EPROTO: TLS handshake failed"), { code: "EPROTO" })
+    }
+    assert.equal(await startPlanEligible(AUTH, "glm-5.4"), undefined)
+    // 恢复后重新读到 true（未知只缓存 5 秒；这里清缓存立即验证）
+    payload.data.balances = []
+    globalThis.fetch = async () => new Response(JSON.stringify(payload), { status: 200 })
+    clearStartPlanCache()
+    assert.equal(await startPlanEligible(AUTH, "glm-5.4"), true)
   } finally {
     globalThis.fetch = original
     clearStartPlanCache()

@@ -216,3 +216,12 @@ client_id 在本地拼出，所以那个 provider 的 `authorize()` 是零出网
 - 网关支持 cache_read_input_tokens；插件透明上报，magpie 记录可见 cache_read=3648。
 - 网关缓存不稳定（同请求 5 次命中 1~3 次），且 DSH 的 system/tools 每轮变化会打断前缀。
 - tools 按 name 排序 + schema 键排序，稳定等价工具集；调用方 system 仍折进第三块。
+
+
+---
+
+## 2026-12-19 Start Plan 403 修复
+
+- 403/1113 是掉到 coding 路径：余额读取瞬断被缓存成 false 60 秒。
+- eligible 三态；unknown 先试 Start Plan 再回退 coding；true 时失败不回退 coding。
+- SSE 取消传导到上游，避免 3008 in-flight 泄漏。

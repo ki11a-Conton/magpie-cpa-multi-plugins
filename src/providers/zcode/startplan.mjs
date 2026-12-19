@@ -82,6 +82,7 @@ export function sessionFor(auth) {
 // ── 1. 资格判断（balance 缓存）─────────────────────────────────────────────
 
 const ELIGIBLE_TTL_MS = 60_000
+const UNKNOWN_TTL_MS = 5_000
 const eligibleCache = new Map()
 
 function num(v) {
@@ -100,8 +101,11 @@ function modelMatches(ent, model) {
 
 /**
  * 这个账号此刻能不能用 Start Plan 发这个模型？
- * true = 有生效的 Start Plan entitlement 覆盖该模型，且未花光。
- * 读不到 / 判断不了 → false（回退 coding-plan 路径）。
+ *   true      = 有生效的 Start Plan entitlement 覆盖该模型，且未花光
+ *   false     = 余额读到了，确定没有可用 Start Plan（走 coding 路径）
+ *   undefined = 余额没读到（网络/解析失败）——**不能当作 false 缓存**，
+ *               否则一次瞬断就会让该账号 60 秒内全部掉到 coding 路径回 1113/403。
+ *               调用方遇到 undefined 时先尝试 Start Plan，失败再回退 coding。
  */
 export async function startPlanEligible(auth, model) {
   const jwt = String(auth?.metadata?.jwt ?? "").trim()
@@ -109,9 +113,10 @@ export async function startPlanEligible(auth, model) {
   const uid = String(auth?.metadata?.uid ?? auth?.accountId ?? auth?.uid ?? "")
   const key = `${uid}|${String(model ?? "").toLowerCase()}`
   const hit = eligibleCache.get(key)
-  if (hit && Date.now() - hit.at < ELIGIBLE_TTL_MS) return hit.value
+  if (hit && Date.now() - hit.at < (hit.ttl ?? ELIGIBLE_TTL_MS)) return hit.value
 
   let value = false
+  let known = false
   try {
     const url = `${ ZCODE_API }${PATH_BILLING_BALANCE}?${new URLSearchParams({ app_version: identityConfig().appVersion, platform: platformArch() })}`
     const res = await fetch(url, {
@@ -123,46 +128,58 @@ export async function startPlanEligible(auth, model) {
       signal: AbortSignal.timeout(12_000),
     })
     if (res.ok) {
-      const json = await res.json().catch(() => null)
-      const data = json?.data ?? {}
-      const now = num(data.server_time) || Math.floor(Date.now() / 1000)
-      const plans = Array.isArray(data.plans) ? data.plans : []
-      const balances = Array.isArray(data.balances) ? data.balances : []
-      for (const plan of plans) {
-        const status = String(plan?.status ?? "").trim().toLowerCase()
-        if (status !== "active" && status !== "pending") continue
-        const starts = num(plan?.starts_at)
-        const ends = num(plan?.ends_at)
-        if (starts > 0 && starts > now) continue
-        if (ends > 0 && ends <= now) continue
-        const ents = Array.isArray(plan?.entitlements) ? plan.entitlements : []
-        for (const ent of ents) {
-          if (!modelMatches(ent, model)) continue
-          const eff = num(ent?.effective_at) || starts
-          if (eff > 0 && eff > now) continue // 还没生效
-          if (num(ent?.grant_units) <= 0 && num(ent?.grant) <= 0) continue
-          // 若 balances 已给出该 plan 的行，用的是实际剩余
-          const row = balances.find((r) =>
-            r?.user_plan_id && plan?.user_plan_id
-              ? r.user_plan_id === plan.user_plan_id
-              : String(r?.plan_id ?? "") === String(plan?.plan_id ?? ""),
-          )
-          if (row) {
-            const total = num(row.total_units)
-            const remaining = num(row.remaining_units)
-            if (total > 0 && remaining <= 0) continue
+      // 只要 HTTP 2xx 就视为「余额请求已到达并得到答复」：即使不是 JSON
+      // （例如被代理换成了 HTML）也按「没有可用 Start Plan」处理，走 coding 路径；
+      // 只有网络错误 / HTTP 非 2xx 才是 unknown（undefined），先试 Start Plan。
+      known = true
+      let json = null
+      try {
+        json = await res.json()
+      } catch {
+        json = null
+      }
+      if (json && typeof json === "object") {
+        const data = json.data && typeof json.data === "object" ? json.data : {}
+        const now = num(data.server_time) || Math.floor(Date.now() / 1000)
+        const plans = Array.isArray(data.plans) ? data.plans : []
+        const balances = Array.isArray(data.balances) ? data.balances : []
+        for (const plan of plans) {
+          const status = String(plan?.status ?? "").trim().toLowerCase()
+          if (status !== "active" && status !== "pending") continue
+          const starts = num(plan?.starts_at)
+          const ends = num(plan?.ends_at)
+          if (starts > 0 && starts > now) continue
+          if (ends > 0 && ends <= now) continue
+          const ents = Array.isArray(plan?.entitlements) ? plan.entitlements : []
+          for (const ent of ents) {
+            if (!modelMatches(ent, model)) continue
+            const eff = num(ent?.effective_at) || starts
+            if (eff > 0 && eff > now) continue // 还没生效
+            if (num(ent?.grant_units) <= 0 && num(ent?.grant) <= 0) continue
+            // 若 balances 已给出该 plan 的行，用的是实际剩余
+            const row = balances.find((r) =>
+              r?.user_plan_id && plan?.user_plan_id
+                ? r.user_plan_id === plan.user_plan_id
+                : String(r?.plan_id ?? "") === String(plan?.plan_id ?? ""),
+            )
+            if (row) {
+              const total = num(row.total_units)
+              const remaining = num(row.remaining_units)
+              if (total > 0 && remaining <= 0) continue
+            }
+            value = true
+            break
           }
-          value = true
-          break
+          if (value) break
         }
-        if (value) break
       }
     }
   } catch {
-    value = false
+    known = false
   }
-  eligibleCache.set(key, { at: Date.now(), value })
-  return value
+  if (known) eligibleCache.set(key, { at: Date.now(), value, ttl: ELIGIBLE_TTL_MS })
+  else eligibleCache.set(key, { at: Date.now(), value: undefined, ttl: UNKNOWN_TTL_MS })
+  return known ? value : undefined
 }
 
 export function clearStartPlanCache() {
@@ -602,9 +619,9 @@ export function anthropicJsonToOpenAI(json, model) {
   }
 }
 
-async function* parseAnthropicSSE(body) {
-  if (!body) return
-  const reader = body.getReader()
+async function* parseAnthropicSSE(body, presetReader) {
+  const reader = presetReader ?? body?.getReader()
+  if (!reader) return
   const decoder = new TextDecoder("utf-8", { fatal: false })
   let buffer = ""
   let event = ""
@@ -669,8 +686,10 @@ export function anthropicStreamToOpenAI(upstream, model) {
     return c
   }
 
+  // 预先拿住 reader，cancel 时直接取消它（body 被 reader 锁住时 body.cancel() 会失败）。
+  const upstreamReader = upstream.body?.getReader()
   async function* emit() {
-    for await (const ev of parseAnthropicSSE(upstream.body)) {
+    for await (const ev of parseAnthropicSSE(upstream.body, upstreamReader)) {
       let data
       try {
         data = JSON.parse(ev.data)
@@ -721,7 +740,48 @@ export function anthropicStreamToOpenAI(upstream, model) {
     }
   }
 
-  return sseResponse(emit(), { headers: { "x-magpie-provider": "cpa-start-plan" } })
+  const encoder = new TextEncoder()
+  let cancelled = false
+  const stream = new ReadableStream({
+    async start(controller) {
+      try {
+        for await (const frame of emit()) {
+          if (cancelled) break
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(frame)}\n\n`))
+        }
+        if (!cancelled) {
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+          controller.close()
+        }
+      } catch (err) {
+        if (!cancelled) {
+          try {
+            const message = String(/** @type {any} */ (err)?.message ?? err).replace(/\n/g, " ")
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: { message, type: "upstream_stream_error" } })}\n\n`))
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+            controller.close()
+          } catch {
+            /* already closed */
+          }
+        }
+      }
+    },
+    cancel(reason) {
+      cancelled = true
+      // 下游取消/断连时必须把上游 body 也取消，释放 Start Plan 网关的 in-flight 计数；
+      // 否则网关会一直认为「进行中的请求过多」（3008），该设备后续请求全被拒。
+      try {
+        if (upstreamReader) return upstreamReader.cancel(reason).catch(() => {})
+        return upstream.body?.cancel(reason).catch(() => {})
+      } catch {
+        return undefined
+      }
+    },
+  })
+  return new Response(stream, {
+    status: 200,
+    headers: { "content-type": "text/event-stream", "x-magpie-provider": "cpa-start-plan" },
+  })
 }
 
 /**

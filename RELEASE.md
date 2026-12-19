@@ -1,4 +1,4 @@
-# Release v0.6.14
+# Release v0.6.15
 
 **magpie-cpa-multi-plugins** — 把 cpa-multi-plugins（CLIProxyAPI 的 Go 插件集合）移植成 magpie 供应商插件。一个包、五个供应商、五张卡。
 
@@ -11,6 +11,17 @@
 | CPA Trae | `cpa-trae` | OAuth ×3（CN/SOLO/Intl） | ✅ 每日签到（CN/SOLO） |
 | CPA CodeBuddy | `cpa-workbuddy` | OAuth ×3（按 realm） | ✅ 每日签到（CN） |
 | CPA ZCode | `cpa-zcode` | CLI OAuth ×2 → KeyResolver | ✅ 免费额度领取 + 自动过验证码 |
+
+## v0.6.15 变更
+
+**Start Plan 403 修复 + 流取消**（2026-12-19）：
+
+- 403 的来源：读 Start Plan 余额瞬断被缓存成 false 60 秒 → 请求掉到 coding 路径
+  返回 1113「没有资源包」；该账号实际还有 2446 万 token。
+- 资格判断改三态；unknown 时先试 Start Plan 再回退 coding；确认有 Start Plan 时
+  失败不再回退 coding（避免 3008 被伪装成 403/1113）。
+- Start Plan SSE 支持下游 cancel 传导到上游，避免 3008 in-flight 泄漏。
+- 新增 2 条测试；全量 437/437/0。
 
 ## v0.6.14 变更
 
@@ -300,7 +311,7 @@ CLI 2.176.0→2.181.0）。陈旧客户端代次本身就是风控信号。
 magpie plugin add <解压后的文件夹>
 ```
 
-> 用**文件夹**形态安装（Release 里的 `cpa-multi-plugins-0.6.14-plugin.zip` 解压即得）。
+> 用**文件夹**形态安装（Release 里的 `cpa-multi-plugins-0.6.15-plugin.zip` 解压即得）。
 > 部分 magpie 版本对 `.tgz` 直接安装有「提示成功但没装上」的 bug。
 
 ## 验证
@@ -326,9 +337,9 @@ MIT。协议层最初移植自 MIT 的 [mmqz/cpa-multi-plugins](https://github.c
 
 | 文件 | 用途 |
 |---|---|
-| `cpa-multi-plugins-0.6.14-plugin.zip` | **用户装这个**：解压得到文件夹，`magpie plugin add <文件夹>`。内含 INSTALL.txt |
-| `cpa-multi-plugins-0.6.14.tgz` | npm 形态（`magpie plugin add <path.tgz>` 或 npm 依赖）；注意部分 magpie 版本对 tgz 直装有 bug，优先用 zip |
-| `cpa-multi-plugins-0.6.14-source.zip` | 源码包（GitHub 源码形态，无 upstream 快照与构建产物） |
+| `cpa-multi-plugins-0.6.15-plugin.zip` | **用户装这个**：解压得到文件夹，`magpie plugin add <文件夹>`。内含 INSTALL.txt |
+| `cpa-multi-plugins-0.6.15.tgz` | npm 形态（`magpie plugin add <path.tgz>` 或 npm 依赖）；注意部分 magpie 版本对 tgz 直装有 bug，优先用 zip |
+| `cpa-multi-plugins-0.6.15-source.zip` | 源码包（GitHub 源码形态，无 upstream 快照与构建产物） |
 
 ### SHA256
 

@@ -20,7 +20,7 @@
 命中验证码活动时在本机 Edge 弹窗自动过码）；`cpa-workbuddy`（CN）与 `cpa-trae`（CN/SOLO）支持每日签到。
 magpie 每天自动调一次，卡片上的「签到」按钮调同一个。详见 [FEATURES.md](./FEATURES.md)。
 
-**0.6.14（2026-12-19）**：按作者当前源码重新对齐 workbuddy 0.9.68 / qoder 0.8.70 /
+**0.6.15（2026-12-19）**：按作者当前源码重新对齐 workbuddy 0.9.68 / qoder 0.8.70 /
 trae 0.12.87 / zai 0.4.5 / mimo 0.2.18 —— 新增 workbuddy onlyReasoning effort 默认、
 qoder 10605 排队重试与 115 agent 限额、trae 缓存维度/可选本地应答缓存、zai 领取防风控护栏等。
 
