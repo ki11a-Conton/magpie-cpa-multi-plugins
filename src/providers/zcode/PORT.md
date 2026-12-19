@@ -207,3 +207,12 @@ client_id 在本地拼出，所以那个 provider 的 `authorize()` 是零出网
 - 新增 startplan.mjs：balance 资格判断（60s 缓存）、官方 system 三块 + context_prefix、
   客户端头族、OpenAI↔Anthropic 请求/响应转换（流式与非流式）。
 - loader 命中即切 Start Plan；未生效/花光/未覆盖自动回退 coding 路径。
+
+
+---
+
+## 2026-12-19 缓存排查
+
+- 网关支持 cache_read_input_tokens；插件透明上报，magpie 记录可见 cache_read=3648。
+- 网关缓存不稳定（同请求 5 次命中 1~3 次），且 DSH 的 system/tools 每轮变化会打断前缀。
+- tools 按 name 排序 + schema 键排序，稳定等价工具集；调用方 system 仍折进第三块。

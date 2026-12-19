@@ -848,3 +848,35 @@ anthropic_sse.go / system_prompt.go）：
 - 新增 6 条测试；全量 **435 / 435 / 0**。
 
 实测：tvav3y 的 glm-5.4 非流式 / 流式都返回 200（reasoning + OK）。
+---
+
+## 0.6.13：Start Plan 缓存排查 + 工具定义稳定化（2026-12-19）
+
+用户反馈 cpa-zcdoe 调 glm-5.4 记录里没有缓存。逐条查证：
+
+- usage.jsonl 里 12-18 的 10 次调用（4 次成功：2 次 curl、2 次 DSH）确实
+  `cache_read: 0`；但 12-19 11:35 的受控实验（同一前缀经 magpie 连发 5 次）
+  记录到了 **`cache_read: 3648`**（`in: 29`）——说明插件转换与 magpie 上报都正常，
+  只要上游返回 `cache_read_input_tokens`，记录里就会出现。
+- 抓 Start Plan 网关原始 SSE：`message_delta.usage` 里带
+  `cache_read_input_tokens`（命中时如 4928/4977、3648/3677），我们透明转成
+  `prompt_tokens_details.cached_tokens`。
+- 两次 DSH 大请求（in=290,467 / 301,057）本身 **system 与 tools 都变了**：
+  system 55,331→55,144 字节，tools 70,145→70,575 字节；Anthropic 缓存按
+  tools→system→messages 的字节前缀计算，前缀变了自然不命中。
+- 网关缓存本身不稳定：完全相同的请求连发 5 次，命中 1~3 次，其余 0 或 3008；
+  固定/随机 request-id、trace-id、query-id 都不改变这一点，像是后端多节点/分片。
+- 旧 `cpa/zcdoe-glm-5.4` 的 9300 万 cache_read 来自另一个 provider（旧 CPA 插件），
+  不是 Start Plan 网关，不能直接对比。
+
+本版：
+
+- `buildStartPlanBody` 对 tools **按 name 排序**、对 `input_schema` 递归按键名排序，
+  让「工具集合相同、顺序/键序不同」的请求得到逐字节一致的前缀（DSH 的 430B
+  工具差异若只是顺序/键序，这一步就能救回缓存）。
+- 保留「调用方 system 折进官方第三块」的做法：实测把它移出 system 会破坏
+  大前缀缓存（命中从 3648 掉到 192），所以不改。
+- 全量 **435 / 435 / 0**。
+
+结论：插件侧能做的都做了；只要请求前缀一致且网关路由到有缓存的节点，就会命中。
+若 DSH 每轮都改 system/tools，前缀不同无法缓存；网关节点不稳定也无法从客户端解决。

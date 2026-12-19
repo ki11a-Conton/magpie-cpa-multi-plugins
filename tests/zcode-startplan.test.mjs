@@ -39,6 +39,7 @@ test("startplan: system 固定三块 + 官方 cliPrefix + context_prefix 首轮"
   assert.equal(body.system[0].text, _internals.PROMPT.cliPrefix)
   assert.match(body.system[1].text, /Desktop Context/)
   assert.ok(body.system[2].text.startsWith("\n\n"), "第三块必须带显式 \\n\\n 前缀")
+  assert.match(body.system[2].text, /Environment/, "第三块是官方动态段")
   assert.match(body.system[2].text, /你是测试助手/, "调用方 system 折进第三块")
   assert.equal(body.system[2].text.split("你是测试助手").length - 1, 1, "不应出现第四块")
   for (const b of body.system) assert.deepEqual(b.cache_control, { type: "ephemeral" })

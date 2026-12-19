@@ -1,6 +1,6 @@
 {
   "name": "@cpa/cpa-multi-plugins",
-  "version": "0.6.12",
+  "version": "0.6.13",
   "description": "magpie provider plugin: the cpa-multi-plugins provider family (MiMo, Qoder, Trae, CodeBuddy/WorkBuddy, ZCode) ported from CLIProxyAPI's Go plugin ABI to magpie's provider hooks — sign in, list models, chat over SSE, read quota.",
   "type": "module",
   "main": "./index.mjs",

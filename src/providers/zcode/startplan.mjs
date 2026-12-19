@@ -412,6 +412,17 @@ function buildStartPlanSystem(ownText, model, provider, hasSkill) {
   ]
 }
 
+/** 递归按键名排序（让等价 JSON 的序列化结果稳定，利于前缀缓存）。 */
+function stableObject(value) {
+  if (Array.isArray(value)) return value.map(stableObject)
+  if (value && typeof value === "object") {
+    const out = {}
+    for (const k of Object.keys(value).sort()) out[k] = stableObject(value[k])
+    return out
+  }
+  return value
+}
+
 function contextPrefixMessage(date = new Date()) {
   const pad = (n) => String(n).padStart(2, "0")
   const local = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
@@ -481,12 +492,18 @@ export function buildStartPlanBody(openaiBody, opts) {
       .map((t) => ({
         name: String(t.function.name),
         ...(t.function.description ? { description: String(t.function.description) } : {}),
-        ...(t.function.parameters && t.function.parameters !== null ? { input_schema: t.function.parameters } : {}),
+        ...(t.function.parameters && t.function.parameters !== null ? { input_schema: stableObject(t.function.parameters) } : {}),
       }))
+      // 工具定义按名字排序：不同 agent 传 tools 的顺序可能不同，但集合相同；
+      // Anthropic 缓存按「tools → system → messages」的字节前缀算，排序能让
+      // 等价工具集得到相同前缀，避免纯粹的顺序差异打掉缓存。
+      .sort((a, b) => a.name.localeCompare(b.name))
   }
   if (choice && choice !== "none") body.tool_choice = choice
 
   const hasSkill = tools.some((t) => t?.function?.name === "Skill")
+  // 调用方 system 折进官方第三块（源 0.1.68 的实测做法）：第三块本身带
+  // cache_control，拼进去的内容会一起被缓存；这与源/社区一致，缓存命中最大。
   body.system = buildStartPlanSystem(ownSystem.join("\n\n"), model, provider, hasSkill)
   body.messages = [contextPrefixMessage(), ...messages]
   for (const t of body.tools ?? []) delete t.cache_control
