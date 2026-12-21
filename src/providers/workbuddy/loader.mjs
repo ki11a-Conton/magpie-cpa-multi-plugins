@@ -16,6 +16,7 @@ import { jsonResponse, modelError } from "../../core/errors.mjs"
 import { baseFor, regionOf, staticModels } from "./context.mjs"
 import { conversationIds } from "./conversation.mjs"
 import { chatHeaders } from "./headers.mjs"
+import { prefetchTuringDeviceToken, withTuringDeviceToken } from "./turing.mjs"
 import { prepareForAuth } from "./payload.mjs"
 import { modelRateLimitedUntil, renderResetAt, responseForUpstream } from "./errors.mjs"
 import { chatOnce, chatStream } from "./stream.mjs"
@@ -31,6 +32,8 @@ export function loaderHook() {
     if (!access) return {}
     const region = regionOf(auth)
     const base = baseFor(region)
+    // 5.13.2：预热 Turing 设备 token（后台，不阻塞 loader 返回）
+    prefetchTuringDeviceToken()
 
     return {
       baseURL: `${base}/v2`,
@@ -78,6 +81,8 @@ export function loaderHook() {
           officialMessageId: region === "cn",
         })
         const headers = chatHeaders(auth, { conversation })
+        // 5.13.2 新增 Turing 设备风控头（X-Device-Token）；SDK 不可用/非对应 realm 时自动省略
+        await withTuringDeviceToken(headers, auth)
         // 客户端自带的头若与协议冲突，以协议为准（上面的集合并未包含它们）
         const target = `${base}/v2/chat/completions`
 

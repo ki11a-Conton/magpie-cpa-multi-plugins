@@ -15,6 +15,7 @@
 import { usage as buildUsage } from "../../core/quota.mjs"
 import { REALMS, regionOf } from "./context.mjs"
 import { billingHeaders } from "./headers.mjs"
+import { withTuringDeviceToken } from "./turing.mjs"
 
 const CACHE_MS = 60_000
 const TIMEOUT_MS = 20_000
@@ -288,9 +289,10 @@ function legacyUsage(s) {
 async function fetchMeter(auth, path, body = {}) {
   const region = regionOf(auth)
   const base = (REALMS[region] ?? REALMS.cn).billing
+  const headers = await withTuringDeviceToken(billingHeaders(auth), auth)
   const res = await fetch(`${base}${path}`, {
     method: "POST",
-    headers: billingHeaders(auth),
+    headers,
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   })

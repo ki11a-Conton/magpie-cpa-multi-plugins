@@ -108,3 +108,18 @@ node scripts/check.mjs
 - `normalizeUsageFrame` 补上 `prompt_tokens_details.cached_tokens` /
   `cache_write_tokens`（含 `cache_miss_tokens`、`credit`），否则命中也不可见。
 - 依据：magpie-community/plugins packages/workbuddy（会话 id 口径）。
+
+
+---
+
+## 2026-12-21 WorkBuddy 5.13.2 反风控同步
+
+- 桌面端 5.13.2，CLI 仍 2.185.0；聊天头族不变，X-IDE-Version 5.13.2。
+- 逆向 `resources\app.asar.unpacked\native\turing-sdk`：
+  - `turing_sdk.node` 是 N-API 桥，加载同目录 `TuringShieldSDK.dll`。
+  - `configure(109144, "WorkBuddy", "5.13.2")`；`fetchDeviceToken({usingCachedMessage:true,
+    includesOutdatedMessage:true, includesDeviceInfo:true})` → `v3:...`（~1.2KB）。
+  - 官方注入 `X-Device-Token` 到官方域名（product endpoint + trusted origins + signin）。
+- 插件：`turing.mjs` 动态加载本机 SDK（零依赖），缓存/预热/2s 预算；realm 不匹配或
+  SDK 不可用则省略；聊天/额度/签到/v3config 注入。
+- 聊天仍保留 CLI 的 X-Agent-Core/Runtime/Type（VLM 路径 5.13.2 去了，但 CLI 没去）。

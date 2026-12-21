@@ -120,7 +120,9 @@ export function chatHeaders(auth, opts = {}) {
   if (!h["x-agent-intent"]) h["x-agent-intent"] = "craft"
   if (!h["x-agent-purpose"]) h["x-agent-purpose"] = "conversation"
   // 2026-12-06：CLI buildConversationHeaders 每次模型调用都带这两个；
-  // 2026-12-16：5.13.1 追加 X-Agent-Core: agent-cli。
+  // 2026-12-16：5.13.1 追加 X-Agent-Core: agent-cli；
+  // 2026-12-21：5.13.2 的 CLI bundle（2.185.0）仍然发送这三个头（桌面 VLM 路径不带，
+  //   但插件走的是 agent-CLI 的 /v2/chat/completions，所以保留）。
   if (!h["x-agent-runtime"]) h["x-agent-runtime"] = "other"
   if (!h["x-agent-type"]) h["x-agent-type"] = "main"
   if (!h["x-agent-core"]) h["x-agent-core"] = "agent-cli"

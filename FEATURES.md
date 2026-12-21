@@ -931,3 +931,29 @@ anthropic_sse.go / system_prompt.go）：
 - `anthropicStreamToOpenAI` 改为自带 ReadableStream，`cancel()` 把上游 reader
   取消，释放 Start Plan 网关 in-flight。
 - 新增 2 条测试（unknown 不缓存 / 流取消传导）；全量 **437 / 437 / 0**。
+---
+
+## 0.6.16：WorkBuddy 5.13.2 反风控同步（Turing X-Device-Token，2026-12-21）
+
+本机 WorkBuddy 刚更新到 **5.13.2**。逆向 5.13.2 的 app.asar、CLI bundle 与原生
+`turing_sdk.node` · `TuringShieldSDK.dll` 后确认：
+
+- **聊天头族（CLI agent）**：与 5.13.1 逐字一致，只有 `X-IDE-Version` 从 5.13.1 →
+  **5.13.2**；CLI 仍为 **2.185.0**（未变）。CLI 仍然发送
+  `X-Agent-Core: agent-cli` / `X-Agent-Runtime: other` / `X-Agent-Type: main`，保留。
+  （桌面 VLM 路径 5.13.2 去掉了这三个头，但插件走的是 agent-CLI 的
+  `/v2/chat/completions`，不是 VLM 路径。）
+- **新增设备风控头 `X-Device-Token`**：5.13.2 主进程通过
+  `native/turing-sdk`（`turing_sdk.node` + `TuringShieldSDK.dll`）生成：
+  `configure(channelId=109144, productName="WorkBuddy", productVersion="5.13.2")`，
+  `fetchDeviceToken({usingCachedMessage:true, includesOutdatedMessage:true,
+  includesDeviceInfo:true})` → `v3:AAAA…`（约 1.2KB）；按官方 5 分钟节奏刷新，
+  首次最多等 2 秒，SDK 不可用则省略（不阻塞请求）。
+- **插件实现** `workbuddy/turing.mjs`：复用用户本机安装的 WorkBuddy 的 SDK
+  （零 npm 依赖、不打包 DLL）；动态发现 `%LOCALAPPDATA%\Programs\WorkBuddy\versions\*\resources\app.asar.unpacked\native\turing-sdk`，
+  读取 product.json 的 channelId / realm / 版本；token 按进程缓存、后台预热；
+  仅在 realm 与 product endpoint 匹配时发送（CN 安装 → CN 账号）。
+- 注入位置：聊天、额度（billing/meter）、签到、`/v3/config` 列表；失败静默省略。
+- 实测：聊天请求头含 `x-device-token: v3:…`（len ~1246）与
+  `X-IDE-Version: 5.13.2`，HTTP 200；额度接口同样带 token 且正常返回。
+- 新增 `tests/workbuddy-turing.test.mjs` 3 条；更新 5.13.2 断言；全量 **441/441/0**。

@@ -16,15 +16,17 @@
 
 import { baseFor, normalizeRegion, regionOf } from "./context.mjs"
 import { billingHeaders } from "./headers.mjs"
+import { withTuringDeviceToken } from "./turing.mjs"
 import { req } from "../../core/http.mjs"
 import { parseJson } from "./util.mjs"
 
 /** 读一个状态端点；返回 { sum, hasTodayKey } 或 undefined（失败）。 */
 async function readStatusOnce(auth, path) {
   const base = baseFor(regionOf(auth))
+  const headers = await withTuringDeviceToken(billingHeaders(auth), auth)
   const res = await req(`${base}${path}`, {
     method: "POST",
-    headers: billingHeaders(auth),
+    headers,
     body: "{}",
     timeoutMs: 15_000,
   })
@@ -87,9 +89,10 @@ async function fetchCheckinStatus(auth) {
 /** 发起一次签到（performCheckinCall）。 */
 async function performCheckinCall(auth) {
   const base = baseFor(regionOf(auth))
+  const headers = await withTuringDeviceToken(billingHeaders(auth), auth)
   const res = await req(`${base}/v2/billing/meter/daily-checkin`, {
     method: "POST",
-    headers: billingHeaders(auth),
+    headers,
     body: "{}",
     timeoutMs: 20_000,
   })

@@ -27,12 +27,16 @@ export const REFRESH_LEAD_MS = 10 * 60_000
 /** CLI 身份 UA（main.go:90）。聊天/登录都用它。 */
 // 官方客户端版本串（identity_headers.go officialAppVersion/officialCLIVersion）。
 //
-// ⚠ 2026-12-16：官方桌面端自更新到 **5.13.1**，CLI 2.181.0 → **2.185.0**。
-//   逆向 5.13.1 的 app.asar：三个头构造器与 5.12.3 逐字一致，只有版本串漂移；
-//   唯一新头是 CLI 的 X-Agent-Core: agent-cli（插件已补）。
+// ⚠ 2026-12-21：官方桌面端自更新到 **5.13.2**，CLI 仍为 **2.185.0**（未变）。
+//   逆向 5.13.2 的 app.asar + CLI bundle + 原生 TuringShieldSDK.dll：
+//     · 聊天头族（CLI agent）与 5.13.1 逐字一致，只有 X-IDE-Version 漂到 5.13.2；
+//       CLI 仍发送 X-Agent-Core: agent-cli / X-Agent-Runtime / X-Agent-Type，所以保留。
+//     · 主进程（登录态/计费/签到/额度）新增 Turing 设备风控头 X-Device-Token，
+//       由 native/turing-sdk（turing_sdk.node + TuringShieldSDK.dll）生成；
+//       见 turing.mjs（复用本机 WorkBuddy 的 SDK，失败则省略）。
 //   旧版本号 = 更新通道已不再分发的「陈旧客户端代次」，本身就是风控信号。
 //   UA 形状不变：`WorkBuddy/{app} WorkBuddy/{app} CLI/{cli}`。
-export const WB_APP_VERSION = "5.13.1"
+export const WB_APP_VERSION = "5.13.2"
 export const WB_CLI_VERSION = "2.185.0"
 /** 官方桌面客户端聊天 UA（buildVlmGatewayHeaders 的精确形状）。 */
 export const OFFICIAL_CHAT_UA = `WorkBuddy/${WB_APP_VERSION} WorkBuddy/${WB_APP_VERSION} CLI/${WB_CLI_VERSION}`

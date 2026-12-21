@@ -252,7 +252,7 @@ test("workbuddy: usage 走社区 resource-summary，拆成 Credits / Extra credi
   }
   const fake = installFetch((call) => {
     assert.ok(call.url.endsWith("/billing/meter/get-user-resource-summary"))
-    assert.equal(call.init.headers["user-agent"], "WorkBuddy/5.13.1")
+    assert.equal(call.init.headers["user-agent"], "WorkBuddy/5.13.2")
     assert.equal(call.init.headers["x-product"], "SaaS")
     assert.equal(call.init.headers["x-ide-type"], "WorkBuddy")
     assert.equal(call.init.headers["x-user-id"], "100001")

@@ -16,6 +16,7 @@
 import { configToProvider, providerModel, readSnapshot, writeSnapshot } from "../../core/models.mjs"
 import { PROVIDER, V3_CONFIG_CLI_UA, V3_CONFIG_UA, baseFor, regionOf, staticModels } from "./context.mjs"
 import { v3ConfigHeaders } from "./headers.mjs"
+import { withTuringDeviceToken } from "./turing.mjs"
 
 const DISCOVERY_TIMEOUT_MS = 15_000
 
@@ -100,9 +101,10 @@ export function parseV3Config(body) {
  */
 async function fetchV3(auth, ua) {
   const region = regionOf(auth)
+  const headers = await withTuringDeviceToken(v3ConfigHeaders(auth, ua), auth)
   const res = await fetch(`${baseFor(region)}/v3/config`, {
     method: "GET",
-    headers: v3ConfigHeaders(auth, ua),
+    headers,
     signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
   })
   if (!res.ok) throw new Error(`/v3/config HTTP ${res.status}`)
