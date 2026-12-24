@@ -1,16 +1,9 @@
-// system prompt 开场句脱敏（blocklist.go 移植，2026-10-21）。
-//
-// 腾讯/字节系网关会把某些「AI 客户端指纹句」当未授权渠道特征拦截；CN WorkBuddy
-// 已实证 `You are an AI agent powered by DSH` → 400 11-128。同一句会原样流经
-// trae，所以这里做同样的替换作为兜底。只替换这一句，其余 prompt 不动。
-
 const SIGNATURES = [
   ["You are an AI agent powered by DeepSeek Harness.", "You are an AI assistant."],
   ["You are an AI agent powered by DeepSeek Harness,", "You are an AI assistant,"],
   ["You are an AI agent powered by DeepSeek Harness", "You are an AI assistant"],
 ]
 
-/** @param {string} text */
 export function sanitizeBlockedText(text) {
   let s = String(text ?? "")
   for (const [from, to] of SIGNATURES) {
@@ -19,7 +12,6 @@ export function sanitizeBlockedText(text) {
   return s
 }
 
-/** 递归处理消息 content（字符串或 parts）。返回是否改动。 */
 export function sanitizeMessageContent(msg) {
   if (!msg || typeof msg !== "object") return false
   let changed = false
@@ -50,7 +42,6 @@ export function sanitizeMessageContent(msg) {
   return changed
 }
 
-/** 对 OpenAI 请求的 messages 数组就地脱敏。 */
 export function sanitizeMessages(messages) {
   if (!Array.isArray(messages)) return false
   let changed = false

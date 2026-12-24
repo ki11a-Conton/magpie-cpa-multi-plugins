@@ -1,20 +1,7 @@
-// auth.checkin —— ZCode 的免费额度领取（活动 / 周末 / Start Plan）。
-//
-// magpie 每天（北京时间）自动调一次这个钩子，卡片上的「签到」按钮调同一个。
-// 这里做的不是「每日签到送积分」，而是「把当前可领的免费额度包全部领一遍」：
-//   · 先扫三条发现通道（marketing/touch、billing/preview、client/configs）
-//   · **发现全空是常态**（notes §10.3：活动只挂客户端 banner，三条通道对非客户端全静默）
-//     → 改按日期枚举 plan_id 探测（今天/次日/前日 × 带/不带 wk-），每个候选现铸一个码
-//   · 刚领到 → claimed + credit；已领过 → done；3012 风控 → failed 且**明确要求停手**
-//
-// ⚠ 弹窗说明：只有需要验证码的活动才会在本机弹 Edge 窗口铸码（每次约 4 秒），
-//   铸造次数有上限（默认 4 次），拿到 param 立刻关窗。
-
 import { claimPlan, discoverPlans, probeClaim } from "./claim.mjs"
 import { captchaAvailable } from "./captcha.mjs"
 import { checkClaimGuard, claimGapWaitMs, markAttempt, noteClaimOutcome } from "./claim-guard.mjs"
 
-/** 探测上限：默认枚举今天 ±1 天（最多 4 次铸造，≈ 今天两种写法 + 次日/前日）。 */
 function envInt(name, fallback) {
   const v = String(process.env[name] ?? "").trim()
   if (!v) return fallback
@@ -24,7 +11,6 @@ function envInt(name, fallback) {
 export const CLAIM_PROBE_DAYS = "ZCODE_CLAIM_PROBE_DAYS"
 export const CLAIM_MAX_MINTS = "ZCODE_CLAIM_MAX_MINTS"
 
-/** 一个 plan 的 grant 总量（用于 claimed 的 credit 展示）。 */
 function grantTotal(plan) {
   const ents = plan?.grants ?? plan?.entitlements ?? []
   if (Array.isArray(ents) && ents.length) {
@@ -37,7 +23,6 @@ function grantTotal(plan) {
   return 0
 }
 
-/** 从领取结果里取本次实际到账的 grant（优先用上游返回的 plan.entitlements）。 */
 function creditedOf(result, fallbackPlan) {
   const fromUpstream = result?.plan?.entitlements ?? result?.plan?.grants
   if (Array.isArray(fromUpstream) && fromUpstream.length) {
@@ -46,16 +31,12 @@ function creditedOf(result, fallbackPlan) {
   return grantTotal(fallbackPlan)
 }
 
-/**
- * @param {{ mintCaptcha?: () => Promise<string> }} [opts] 测试注入假铸造器
- */
 export function checkinHook(opts = {}) {
   return async (getAuth) => {
     const auth = await getAuth()
     const jwt = String(auth?.metadata?.jwt ?? auth?.refresh ?? "").trim()
     if (!jwt) return { outcome: "failed", message: "尚未登录 ZCode，无法领取免费额度" }
 
-    // 2026-12-16 防风控护栏：3012 后全局/账号 hold 期间不发任何请求
     const guard = checkClaimGuard(auth)
     if (guard.blocked) {
       const until = new Date(guard.until).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })
@@ -74,17 +55,14 @@ export function checkinHook(opts = {}) {
 
     const { plans, errors } = discovery
     if (!plans.length) {
-      // ⚠ 2026-11-27 最重要的一课：三条发现通道对活动**全部静默**（notes §10.3），
-      //   所以 discovery 全空 ≠ 没有活动。改按日期枚举 plan_id 去试（每个候选现铸码）。
+
       return probeAndReport(auth, opts, errors)
     }
 
-    // 同 IP 串行领取：与源码的 claimAccountGapBase = 45s 一致
     const gap = claimGapWaitMs(auth)
     if (gap > 0) await new Promise((r) => setTimeout(r, gap))
     markAttempt(auth)
 
-    /** @type {string[]} */
     const lines = []
     let credit = 0
     let claimedCount = 0
@@ -134,7 +112,7 @@ export function checkinHook(opts = {}) {
           firstError ||= `${plan.planId}: 登录态失效，请重新登录`
           break
         case "risk_control":
-          // 3012 = 账号风控：立刻停手，后面的 plan 也不要再试
+
           return {
             outcome: "failed",
             credit,
@@ -153,14 +131,10 @@ export function checkinHook(opts = {}) {
       }
     }
 
-    // 只要有一个 plan 领成功，就清掉本轮其它候选留下的 captcha/风控冷却：
-    // 多 plan 循环里第一个成功、第二个候选又回 3007 时，不该把已成功的账号
-    // 关进 10 分钟冷却（2026-12-18 主账号实测碰到）。
     if (anySuccess) noteClaimOutcome(auth, "ok")
 
     const message = lines.join("\n") || firstError || "没有可领取的活动"
 
-    // 有 captcha 且本机不能自动过 → 让用户去官方 App（契约里的 captcha 分支）
     if (captchaBlocked && !captchaAvailable() && !anySuccess) {
       return {
         outcome: "captcha",
@@ -192,25 +166,10 @@ export function checkinHook(opts = {}) {
   }
 }
 
-/**
- * discovery 全空时的按日期枚举探测，并把结果映射成 magpie 的 outcome。
- *
- * 关键语义（notes §10.6/§10.7）：
- *   · 3012 = **账号风控**（msg「账号或者网络环境存在异常」），不是客户端证明失败，
- *     也不是登录失效 —— 必须 failed + 明确让用户停手几小时，绝不能连续重试
- *   · 3002 = 频率限制，同样停手等 Retry-After
- *   · 1003 = 已领过 → done
- *   · 1001 = 猜的日期不存在 → 继续猜下一个（probeClaim 内部已处理）
- *
- * @param {any} auth
- * @param {{ mintCaptcha?: any }} opts
- * @param {string[]} discoveryErrors
- */
 async function probeAndReport(auth, opts, discoveryErrors) {
   const probeDays = envInt(CLAIM_PROBE_DAYS, 1)
   const maxMints = envInt(CLAIM_MAX_MINTS, 4)
 
-  // 同 IP 串行领取：与源码 claimAccountGapBase 一致
   const gap = claimGapWaitMs(auth)
   if (gap > 0) await new Promise((r) => setTimeout(r, gap))
   markAttempt(auth)

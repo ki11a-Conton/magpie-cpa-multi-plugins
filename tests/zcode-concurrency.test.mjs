@@ -181,7 +181,11 @@ test("loader: 默认配置是每号 1 并发（dj 的意图：宿主换号而不
   delete process.env.ZCODE_MAX_CONCURRENCY
   delete process.env.ZCODE_MAX_CONCURRENCY_WAIT
   _resetConcurrency()
-  const { _internals } = await import("../src/providers/zcode/concurrency.mjs")
-  assert.equal(_internals.cfg.perAccount, 1, "默认 perAccount=1")
-  assert.equal(_internals.cfg.waitMs, 60_000, "默认等待 60s")
+  const { acquireAccountSlot } = await import("../src/providers/zcode/concurrency.mjs")
+  const auth = { metadata: { uid: "default-concurrency" } }
+  const first = await acquireAccountSlot(auth)
+  assert.equal(first.ok, true)
+  const second = await acquireAccountSlot(auth)
+  assert.equal(second.ok, false, "默认每号 1 并发，第二个请求应拿不到槽")
+  first.release()
 })

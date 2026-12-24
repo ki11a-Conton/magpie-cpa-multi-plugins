@@ -1,13 +1,3 @@
-// Login methods for MiMo. Four real paths, in the order a user should try them:
-//
-//   1. 小米账号 OAuth  —— key lane; the official CLI flow with a loopback callback
-//   2. 粘贴 API Key    —— key lane; works from any machine, including remote hosts
-//   3. 粘贴桌面登录态  —— cookie lane; passToken/userId/cUserId, then mint a ticket
-//   4. （无）          —— no fake "demo" lane: an unusable method is worse than none
-//
-// `authorize()` never waits: the loopback server starts, the URL goes back, and all
-// waiting happens inside `callback()` (HOOKS 四 · 陷阱 1).
-
 import {
   REGION_SIDS,
   DEFAULT_KEY_BASE,
@@ -20,17 +10,14 @@ import { mintCredential, PassTokenExpired } from "./exchange.mjs"
 import { rememberMint } from "./mint-cache.mjs"
 import { resolveAccount } from "../../core/account-name.mjs"
 
-/** In-flight OAuth flows, keyed by their authorize record name (never a module-level current). */
 const pending = new Map()
 
-/** The account object magpie stores for a key-lane sign-in. */
 export function authOfKey({ sk, uid, url, keyName }) {
   const { accountId, uid: id } = resolveAccount({ name: String(uid ?? "").trim() })
   return {
     type: "success",
     access: String(sk).trim(),
-    // The platform-issued sk is permanent: `refresh` mirrors it and `expires: 0`
-    // tells the host never to renew (a 401 means sign in again).
+
     refresh: String(sk).trim(),
     expires: 0,
     ...(accountId ? { accountId } : {}),
@@ -44,18 +31,15 @@ export function authOfKey({ sk, uid, url, keyName }) {
   }
 }
 
-/** The account object for a cookie-lane sign-in (ticket already minted). */
 export function authOfCookie(cred) {
   const { accountId, uid } = resolveAccount({ name: String(cred.uid ?? "").trim() })
-  // No bearer token exists on this lane — the ticket lives in `metadata.cookies`.
-  // `access`/`refresh` still have to be non-empty: an empty `refresh` makes the host
-  // skip persisting the account entirely (symptom: "signed in, but no account listed").
+
   const marker = `cookie-lane${uid ? `:${uid}` : ""}`
   return {
     type: "success",
     access: marker,
     refresh: marker,
-    // A service ticket is short-lived, so the host is allowed to renew it.
+
     expires: Date.now() + 45 * 60_000,
     ...(accountId ? { accountId } : {}),
     ...(uid ? { uid } : {}),
@@ -70,7 +54,6 @@ export function authOfCookie(cred) {
   }
 }
 
-/** Pull a `?u=` blob out of whatever the user pasted (full URL, or the blob itself). */
 function blobOf(input) {
   const raw = typeof input === "string" ? input : String(input?.callback ?? input?.url ?? Object.values(input ?? {})[0] ?? "")
   if (!raw) return ""
@@ -90,7 +73,7 @@ export function methods() {
         pending.set(flow.keyName, flow)
         return {
           url: flow.authorizeUrl,
-          // magpie opens it; the platform redirects to our 127.0.0.1 loopback
+
           opened: false,
           method: "auto",
           instructions:
@@ -100,7 +83,7 @@ export function methods() {
             "如果本机不是运行 magpie 的那台机器（远程/Docker），回调跳不回来 —— 请改用「粘贴 API Key」。",
           async callback(url, input, signal) {
             try {
-              // A pasted callback URL wins if the host managed to hand one over.
+
               const blob = blobOf(url) || blobOf(input)
               const payload = blob ? flow.fromCallbackUrl(`?u=${encodeURIComponent(blob)}`) : await flow.wait()
               return authOfKey({ sk: payload.sk, uid: payload.uid, url: payload.url, keyName: flow.keyName })
@@ -129,7 +112,7 @@ export function methods() {
       async authorize() {
         return {
           url: "",
-          opened: true, // nothing to open: this is a paste lane
+          opened: true,
           method: "auto",
           instructions: "把 MiMo 的 API Key 粘进来即可，不需要打开任何页面。",
           async callback(_url, input) {
@@ -198,10 +181,9 @@ export function methods() {
   ]
 }
 
-/** Renewal: key lane never renews; cookie lane re-mints its ticket. */
 export async function refresh(auth) {
   const meta = auth?.metadata ?? {}
-  if (meta.lane !== LANE_COOKIE) return undefined // permanent sk, nothing to renew
+  if (meta.lane !== LANE_COOKIE) return undefined
   const cred = {
     lane: LANE_COOKIE,
     uid: String(meta.uid ?? ""),

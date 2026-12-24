@@ -1,36 +1,13 @@
-// Start Plan（免费额度包）聊天通道。
-//
-// 背景（2026-12-18 实测）：Start Plan 的额度不能走 coding-plan 的
-// `api.z.ai/api/coding/paas/v4` + project token（会回 1113「no resource package」）。
-// 它走的是官方客户端的 **Anthropic Messages 网关**：
-//
-//   POST {ZAI_API}/{zai}-plan/anthropic/v1/messages
-//   Authorization: Bearer {plan JWT}   （不是 project token）
-//
-// 而且网关做**内容检查**：缺官方 system 三块 / 缺 context_prefix 首轮 /
-// 缺 X-Device-Mid 等客户端头，都会回 405 + 3012「Unsupported client」。
-// 实现移植自 upstream/cliproxyapi 的 zcode-patched-source
-// （anthropic.go / anthropic_sse.go / system_prompt.go，MIT；见 NOTICE.md）。
-//
-// 本文件负责四件事：
-//   1. startPlanEligible —— 查 balance，判断该账号当前是否有生效的 Start Plan 额度覆盖该模型
-//   2. buildStartPlanBody —— OpenAI chat body → Anthropic Messages + 官方 system 块 + context prefix
-//   3. startPlanHeaders   —— 官方客户端头族（含 plan JWT / X-Device-Mid / trace 头）
-//   4. 响应转换 —— Anthropic JSON / SSE → OpenAI chat.completion(.chunk)
-
 import { createHash, randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { arch as osArch, release as osRelease } from "node:os"
-import { basename } from "node:path"
+import { release as osRelease } from "node:os"
 
-import { openAIChunk, sseResponse } from "../../core/sse.mjs"
+import { openAIChunk } from "../../core/sse.mjs"
 import {
   ANTHROPIC_VERSION,
   PATH_BILLING_BALANCE,
   ZCODE_API,
-  ZCODE_APP_VERSION,
   ZCODE_ORIGIN,
-  LLM_SDK_UA_SUFFIX,
   PROVIDER_BIGMODEL,
   providerOf,
 } from "./context.mjs"
@@ -54,7 +31,6 @@ function sha256(...parts) {
   return createHash("sha256").update(parts.join("\u0000")).digest()
 }
 
-/** deterministic UUID 形状（同输入永远同结果）。 */
 function stableUUID(...parts) {
   const h = sha256(...parts).toString("hex")
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`
@@ -62,24 +38,20 @@ function stableUUID(...parts) {
 
 function localeOf() {
   try {
-    const o = Intl.DateTimeFormat().resolvedOptions()
+    const o = globalThis.Intl.DateTimeFormat().resolvedOptions()
     return { language: o.locale || "unknown", timezone: o.timeZone || "unknown" }
   } catch {
     return { language: "unknown", timezone: "unknown" }
   }
 }
 
-/** 账号的聊天设备 id（与账务/领取同一个稳定派生值）。 */
 export function deviceFor(auth) {
   return String(auth?.metadata?.deviceMid ?? "").trim() || deviceMidFor(auth?.metadata?.uid ?? auth?.accountId ?? auth?.uid ?? "")
 }
 
-/** 会话 id：同一账号的同一段对话稳定（prompt cache 依赖它）。 */
 export function sessionFor(auth) {
   return stableUUID("zcode-session-device", deviceFor(auth))
 }
-
-// ── 1. 资格判断（balance 缓存）─────────────────────────────────────────────
 
 const ELIGIBLE_TTL_MS = 60_000
 const UNKNOWN_TTL_MS = 5_000
@@ -99,14 +71,6 @@ function modelMatches(ent, model) {
   return show === lower || show.replace(/\s+/g, "-") === lower
 }
 
-/**
- * 这个账号此刻能不能用 Start Plan 发这个模型？
- *   true      = 有生效的 Start Plan entitlement 覆盖该模型，且未花光
- *   false     = 余额读到了，确定没有可用 Start Plan（走 coding 路径）
- *   undefined = 余额没读到（网络/解析失败）——**不能当作 false 缓存**，
- *               否则一次瞬断就会让该账号 60 秒内全部掉到 coding 路径回 1113/403。
- *               调用方遇到 undefined 时先尝试 Start Plan，失败再回退 coding。
- */
 export async function startPlanEligible(auth, model) {
   const jwt = String(auth?.metadata?.jwt ?? "").trim()
   if (!jwt) return false
@@ -128,9 +92,7 @@ export async function startPlanEligible(auth, model) {
       signal: AbortSignal.timeout(12_000),
     })
     if (res.ok) {
-      // 只要 HTTP 2xx 就视为「余额请求已到达并得到答复」：即使不是 JSON
-      // （例如被代理换成了 HTML）也按「没有可用 Start Plan」处理，走 coding 路径；
-      // 只有网络错误 / HTTP 非 2xx 才是 unknown（undefined），先试 Start Plan。
+
       known = true
       let json = null
       try {
@@ -154,9 +116,9 @@ export async function startPlanEligible(auth, model) {
           for (const ent of ents) {
             if (!modelMatches(ent, model)) continue
             const eff = num(ent?.effective_at) || starts
-            if (eff > 0 && eff > now) continue // 还没生效
+            if (eff > 0 && eff > now) continue
             if (num(ent?.grant_units) <= 0 && num(ent?.grant) <= 0) continue
-            // 若 balances 已给出该 plan 的行，用的是实际剩余
+
             const row = balances.find((r) =>
               r?.user_plan_id && plan?.user_plan_id
                 ? r.user_plan_id === plan.user_plan_id
@@ -186,8 +148,6 @@ export function clearStartPlanCache() {
   eligibleCache.clear()
 }
 
-// ── 2. 请求头 ──────────────────────────────────────────────────────────────
-
 function osVersionForHeader() {
   try {
     return String(osRelease() ?? "").trim()
@@ -205,13 +165,13 @@ export function startPlanHeaders(auth, { sessionId, deviceMid, queryId } = {}) {
     timezone: locale.timezone,
     referer: ZCODE_ORIGIN,
   })
-  /** @type {Record<string, string>} */
+
   const h = llmIdentityHeaders(id)
   withSdkUserAgent(h)
   h["content-type"] = "application/json"
   h["authorization"] = `Bearer ${jwt}`
   h["anthropic-version"] = ANTHROPIC_VERSION
-  // 官方 Start Plan 客户端额外头（社区 startHeaders 移植）
+
   h["X-Title"] = "Z Code@electron"
   h["X-Release-Channel"] = String(h["X-Release-Channel"] ?? "production")
   h["X-Client-Language"] = locale.language
@@ -231,8 +191,6 @@ export function startPlanHeaders(auth, { sessionId, deviceMid, queryId } = {}) {
   if (queryId) h["x-query-id"] = queryId
   return h
 }
-
-// ── 3. 请求体：OpenAI → Anthropic + Start Plan 官方变换 ─────────────────────
 
 function messageText(m) {
   const c = m?.content
@@ -429,7 +387,6 @@ function buildStartPlanSystem(ownText, model, provider, hasSkill) {
   ]
 }
 
-/** 递归按键名排序（让等价 JSON 的序列化结果稳定，利于前缀缓存）。 */
 function stableObject(value) {
   if (Array.isArray(value)) return value.map(stableObject)
   if (value && typeof value === "object") {
@@ -465,11 +422,6 @@ function markLastBlock(msg) {
   }
 }
 
-/**
- * OpenAI chat body → Start Plan Anthropic body（含官方 system 块与上下文前缀）。
- * @param {any} openaiBody
- * @param {{ model: string, stream?: boolean, provider?: string, deviceMid?: string, sessionId?: string }} opts
- */
 export function buildStartPlanBody(openaiBody, opts) {
   const model = String(opts.model ?? openaiBody?.model ?? "").trim()
   const stream = opts.stream === true
@@ -511,16 +463,13 @@ export function buildStartPlanBody(openaiBody, opts) {
         ...(t.function.description ? { description: String(t.function.description) } : {}),
         ...(t.function.parameters && t.function.parameters !== null ? { input_schema: stableObject(t.function.parameters) } : {}),
       }))
-      // 工具定义按名字排序：不同 agent 传 tools 的顺序可能不同，但集合相同；
-      // Anthropic 缓存按「tools → system → messages」的字节前缀算，排序能让
-      // 等价工具集得到相同前缀，避免纯粹的顺序差异打掉缓存。
+
       .sort((a, b) => a.name.localeCompare(b.name))
   }
   if (choice && choice !== "none") body.tool_choice = choice
 
   const hasSkill = tools.some((t) => t?.function?.name === "Skill")
-  // 调用方 system 折进官方第三块（源 0.1.68 的实测做法）：第三块本身带
-  // cache_control，拼进去的内容会一起被缓存；这与源/社区一致，缓存命中最大。
+
   body.system = buildStartPlanSystem(ownSystem.join("\n\n"), model, provider, hasSkill)
   body.messages = [contextPrefixMessage(), ...messages]
   for (const t of body.tools ?? []) delete t.cache_control
@@ -547,8 +496,6 @@ function userTurnCount(messages) {
   }
   return n
 }
-
-// ── 4. 响应：Anthropic → OpenAI ─────────────────────────────────────────────
 
 function mapStop(reason) {
   switch (reason) {
@@ -586,7 +533,6 @@ function anthropicError(json) {
   return `${e.type ?? "error"}: ${e.message ?? JSON.stringify(e)}`
 }
 
-/** 非流式 Anthropic message → OpenAI chat.completion 对象。 */
 export function anthropicJsonToOpenAI(json, model) {
   if (!json || typeof json !== "object") throw new Error("Start Plan 返回了非 JSON 响应")
   if (json.error) throw new Error(`Start Plan 错误：${anthropicError(json)}`)
@@ -658,12 +604,11 @@ async function* parseAnthropicSSE(body, presetReader) {
     try {
       reader.releaseLock()
     } catch {
-      /* already released */
+
     }
   }
 }
 
-/** 流式 Anthropic SSE → OpenAI SSE Response。 */
 export function anthropicStreamToOpenAI(upstream, model) {
   const state = {
     id: `chatcmpl-${Date.now().toString(36)}`,
@@ -686,7 +631,6 @@ export function anthropicStreamToOpenAI(upstream, model) {
     return c
   }
 
-  // 预先拿住 reader，cancel 时直接取消它（body 被 reader 锁住时 body.cancel() 会失败）。
   const upstreamReader = upstream.body?.getReader()
   async function* emit() {
     for await (const ev of parseAnthropicSSE(upstream.body, upstreamReader)) {
@@ -756,20 +700,19 @@ export function anthropicStreamToOpenAI(upstream, model) {
       } catch (err) {
         if (!cancelled) {
           try {
-            const message = String(/** @type {any} */ (err)?.message ?? err).replace(/\n/g, " ")
+            const message = String( (err)?.message ?? err).replace(/\n/g, " ")
             controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: { message, type: "upstream_stream_error" } })}\n\n`))
             controller.enqueue(encoder.encode("data: [DONE]\n\n"))
             controller.close()
           } catch {
-            /* already closed */
+
           }
         }
       }
     },
     cancel(reason) {
       cancelled = true
-      // 下游取消/断连时必须把上游 body 也取消，释放 Start Plan 网关的 in-flight 计数；
-      // 否则网关会一直认为「进行中的请求过多」（3008），该设备后续请求全被拒。
+
       try {
         if (upstreamReader) return upstreamReader.cancel(reason).catch(() => {})
         return upstream.body?.cancel(reason).catch(() => {})
@@ -784,12 +727,6 @@ export function anthropicStreamToOpenAI(upstream, model) {
   })
 }
 
-/**
- * 发一次 Start Plan 请求；返回 OpenAI 兼容 Response。
- * @param {any} auth
- * @param {string|Uint8Array} body 已清洗的 OpenAI 请求体
- * @param {{ signal?: AbortSignal }} [opts]
- */
 export async function startPlanChat(auth, body, opts = {}) {
   let parsed
   try {

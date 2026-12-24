@@ -1,11 +1,3 @@
-// Trae 上游 usage 的缓存维度归一（upstream/usage_cache.go 的 JS 移植，v0.12.79）。
-//
-// 上游 token_usage 事件本身带 Anthropic 形状的 cache_creation_input_tokens /
-// cache_read_input_tokens（可能还有 *_total 变体）。插件之前只上报三个数，
-// 宿主侧永远看不到缓存维度。这里把上游缓存键搬到回包 usage，并补出
-// prompt_tokens_details（cached_tokens / cache_creation_tokens）；上游未上报
-// 缓存维度时保持原样，不凭空造键。
-
 const CACHE_KEYS = [
   "cache_creation_input_tokens",
   "cache_read_input_tokens",
@@ -51,7 +43,6 @@ export function attachUsageCache(usage) {
   return usage
 }
 
-/** 把上游 usage（src）的缓存维度搬到回包 usage（dst）上。 */
 export function carryCacheUsage(dst, src) {
   if (!dst || !src) return dst
   for (const k of CACHE_KEYS) {

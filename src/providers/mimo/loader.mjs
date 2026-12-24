@@ -1,15 +1,3 @@
-// The request path for MiMo: one credential, two lanes, one OpenAI-compatible body.
-//
-// Responsibilities, in order:
-//   1. resolve the lane and the real endpoint for this credential
-//   2. rewrite the model (`mimo-auto` → `mimo-pro`; the sk gateway only serves
-//      versioned ids) and drop the fields the desktop never sends
-//   3. attach the lane's official header set
-//   4. cookie lane only: a session bounce re-mints the service ticket and retries once
-//   5. map failures to the three classes magpie acts on (model / sign-in / upstream)
-//   6. hand a Response back — the body is only replaced when the frames must be
-//      cleaned, and it is replaced with a stream, never drained and re-sent
-
 import {
   DEFAULT_KEY_BASE,
   LANE_COOKIE,
@@ -32,7 +20,6 @@ import { sseEvents, sseResponse } from "../../core/sse.mjs"
 const BASE_V1 = DEFAULT_KEY_BASE
 const CHAT_PATH = /\/chat\/completions\b/
 
-/** Read the credential out of the host's account record. */
 export function credentialOf(auth) {
   const meta = auth?.metadata ?? {}
   const lane = meta.lane === LANE_COOKIE ? LANE_COOKIE : LANE_KEY
@@ -48,7 +35,7 @@ export function credentialOf(auth) {
     keyName: String(meta.keyName ?? ""),
     ready: lane === LANE_COOKIE ? cookies.length > 0 : Boolean(String(auth?.access ?? auth?.key ?? "").trim()),
   }
-  // Prefer a ticket this process minted more recently than the one on disk.
+
   if (lane === LANE_COOKIE) {
     const remembered = applyRememberedMint({ ...cred, cookies: [...cookies] })
     cred.cookies = remembered.cookies
@@ -59,22 +46,16 @@ export function credentialOf(auth) {
   return cred
 }
 
-/** Headers for one upstream call on this credential's lane. */
 export function laneHeaders(cred) {
   if (cred.lane === LANE_COOKIE) return cookieLaneHeaders(buildCookieHeader(cred.cookies, cred.sid))
   return keyLaneHeaders(cred.sk)
 }
 
-/**
- * Build the outbound body: model rewritten per lane, stream pinned by the caller,
- * privacy fields gone. Anything unparsable is returned untouched (the upstream
- * gets to answer, and its answer is what the client sees).
- */
 export function buildChatBody(body, lane) {
   if (typeof body !== "string" && !(body instanceof Uint8Array)) return { body, model: "" }
   const isBytes = body instanceof Uint8Array
   const text = isBytes ? Buffer.from(body).toString("utf8") : body
-  /** @type {any} */
+
   let json
   try {
     json = JSON.parse(text)
@@ -93,7 +74,6 @@ export function buildChatBody(body, lane) {
   return { body: isBytes ? Buffer.from(next, "utf8") : next, model: requested, upstream }
 }
 
-/** Drop the empty tool-call shells strict clients choke on; keep every legal value. */
 export function cleanChunk(obj) {
   const choices = obj?.choices
   if (!Array.isArray(choices)) return false
@@ -123,14 +103,12 @@ function isEmpty(v) {
   return v === null || v === undefined || (typeof v === "object" && Object.keys(v).length === 0) || v === ""
 }
 
-/** Cookie-lane session bounce: 401, the 302 the upstream answers, or a login page as 200. */
 export function cookieLaneSessionFault(status, contentTypes = "") {
   if (status === 401 || status === 302) return true
   if (status === 200 && String(contentTypes).toLowerCase().includes("text/html")) return true
   return false
 }
 
-/** One upstream call. Returns the raw Response so callers can inspect the status. */
 async function attempt(cred, endpoint, body, signal) {
   return fetch(endpoint, {
     method: "POST",
@@ -140,7 +118,6 @@ async function attempt(cred, endpoint, body, signal) {
   })
 }
 
-/** A real credential rejection: the host must mark only this account for re-login. */
 function signInFailure(message) {
   return jsonResponse(
     { error: { type: "sign_in_error", code: "signed_out", message: `sign-in expired: ${message}` } },
@@ -148,7 +125,6 @@ function signInFailure(message) {
   )
 }
 
-/** Turn an already-consumed failure body into the right class of error. */
 function failureResponse(status, text, cred) {
   if (isModelAllowlistError(text)) {
     return modelError(403, "model_not_allowed", `这个账号的 Key 不允许使用该模型：${collapse(text)}`)
@@ -169,7 +145,6 @@ function failureResponse(status, text, cred) {
   })
 }
 
-/** Wrap the upstream SSE so error frames and empty tool-call shells never reach the client. */
 export function cleanStream(response) {
   const upstream = sseEvents(response)
   async function* frames() {
@@ -180,7 +155,7 @@ export function cleanStream(response) {
       try {
         obj = JSON.parse(data)
       } catch {
-        yield data // not JSON: the client decides, we do not swallow it
+        yield data
         continue
       }
       if (obj?.error) {
@@ -199,10 +174,6 @@ function collapse(text, max = 240) {
   return s.length > max ? s.slice(0, max) + "…" : s
 }
 
-/**
- * `auth.loader` — receives `getAuth`, returns the fields magpie needs to route this
- * account's requests through our `fetch`.
- */
 export async function loader(getAuth) {
   const auth = await getAuth()
   const cred = credentialOf(auth)
@@ -213,7 +184,7 @@ export async function loader(getAuth) {
     apiKey: cred.lane === LANE_COOKIE ? "cookie-lane" : cred.sk,
     fetch: async (input, init = {}) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url ?? ""
-      // Anything that is not a completion (model listing, images…) is not ours to rewrite.
+
       if (!CHAT_PATH.test(url)) return fetch(input, init)
 
       const built = buildChatBody(init.body, cred.lane)
@@ -231,7 +202,6 @@ export async function loader(getAuth) {
         return upstreamError(0, "network_error", `连不上 MiMo 上游：${String(err?.message ?? err)}`)
       }
 
-      // ── cookie lane only: one re-mint, one retry ──────────────────────────
       if (cred.lane === LANE_COOKIE && cookieLaneSessionFault(response.status, response.headers.get("content-type") ?? "")) {
         const firstText = await response.text().catch(() => "")
         if (response.status === 401 && (isModelAllowlistError(firstText) || classifyStatus(response.status, firstText).modelLevel)) {
@@ -249,8 +219,7 @@ export async function loader(getAuth) {
           return upstreamError(0, "exchange_failed", `兑换 serviceToken 失败：${String(err?.message ?? err)}`)
         }
         try {
-          // Endpoint and headers are rebuilt from the mutated credential: a mint
-          // can move the region, so a cached endpoint would be wrong.
+
           response = await attempt(cred, chatEndpoint(cred), body, init.signal)
         } catch (err) {
           return upstreamError(0, "network_error", `重试时连不上 MiMo 上游：${String(err?.message ?? err)}`)
@@ -264,7 +233,6 @@ export async function loader(getAuth) {
         }
       }
 
-      // ── failure statuses ─────────────────────────────────────────────────
       if (response.status >= 400) {
         const text = await response.text().catch(() => "")
         return failureResponse(response.status, text, cred)
@@ -280,7 +248,6 @@ export async function loader(getAuth) {
         return new Response(wrapped.body, { status: 200, headers })
       }
 
-      // Non-streaming: a 200 body carrying `error` is still a failure.
       const text = await response.text().catch(() => "")
       let json
       try {

@@ -1,23 +1,3 @@
-// Quota windows — the input to *both* the card and the smart router's ordering.
-//
-// Rewritten after `magpie-marvis-free/src/quota.mjs` (MIT, see NOTICE.md), whose
-// rules were measured against magpie 0.1.1934 (issue #468). The mechanism, in one
-// paragraph:
-//
-//   · Whether a window has a "share" is decided by `used` alone — *not* by `aside`.
-//     A window without `used` is text-only: the card shows `display`, the router
-//     skips it, and an account whose windows are all text-only is effectively
-//     absent from routing (card says "remaining unknown", account sorts last).
-//   · `used` is a *percentage* (0-100, may exceed 100), not a raw count.
-//   · `amount` + `limit` is the count form; `used` is derived from them when absent
-//     so behaviour is identical on older magpie builds (≥0.1.1934 derives it itself).
-//   · A wallet window (`balance`, no limit) has no share but *is* routable.
-//   · `aside: true` means "running out does not stop this account": it is drawn but
-//     never read by routing, so giving it amount/limit only fabricates a ratio.
-//   · Times must be ISO or an epoch; a vendor-shaped string drops the whole window.
-//
-// All of it is turned into throws here, because none of it raises on its own.
-
 export class QuotaShapeError extends Error {
   constructor(message) {
     super(message)
@@ -27,11 +7,6 @@ export class QuotaShapeError extends Error {
 
 const TIME_KEYS = ["resetsAt", "runsOutAt", "until"]
 
-/**
- * Vendor time → ISO 8601. Throws instead of guessing.
- * @param {string|number|Date} value
- * @param {string} [field]
- */
 export function toIso(value, field = "time") {
   if (value === undefined || value === null) return undefined
   if (value instanceof Date) {
@@ -57,14 +32,6 @@ export function toIso(value, field = "time") {
   )
 }
 
-/**
- * One window. Four forms, pick exactly one:
- *   ① share    `used` (0-100)
- *   ② count    `amount` + `limit` (used derived when absent)
- *   ③ wallet   `balance` + `unit`
- *   ④ text     `textOnly: true` + `display`
- * @param {Record<string, any>} w
- */
 export function usageWindow(w = {}) {
   const out = {}
   for (const [k, v] of Object.entries(w)) if (v !== undefined && k !== "textOnly") out[k] = v
@@ -146,18 +113,12 @@ function finish(out) {
   return out
 }
 
-/**
- * The `auth.usage()` return value: every window goes through `usageWindow`.
- * When `error` is set the windows may be empty (the host keeps the last values).
- */
 export function usage(u = {}) {
   const out = { ...u }
   if (u.windows !== undefined) {
     if (!Array.isArray(u.windows)) throw new QuotaShapeError("usage.windows 必须是数组")
     out.windows = u.windows.map((w) => usageWindow(w))
 
-    // Routing skips aside windows and every window without used/balance. None left
-    // means the account does not exist as far as routing is concerned.
     const routable = out.windows.filter((w) => w.aside !== true && (w.used !== undefined || w.balance !== undefined))
     if (out.windows.length > 0 && routable.length === 0) {
       throw new QuotaShapeError(

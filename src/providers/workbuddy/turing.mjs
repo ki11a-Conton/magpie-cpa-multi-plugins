@@ -1,20 +1,3 @@
-// Turing 设备风控 token（WorkBuddy 5.13.2 起）
-//
-// 依据 5.13.2 app.asar 的 main/turing-sdk.js + main/device-token.js + main/outbound-headers.js：
-//   · 桌面端启动时加载 native/turing-sdk/build/Release/turing_sdk.node 与 TuringShieldSDK.dll
-//   · configure(channelId, productName, productVersion)，channelId 来自 product.json 的
-//     config.turingSdk.channelId（当前 109144），productVersion = 桌面端版本（5.13.2）
-//   · fetchDeviceToken({usingCachedMessage:true, includesOutdatedMessage:true,
-//     includesDeviceInfo:true, timeoutMs}) 返回 `v3:...` 设备 token（约 1.2KB）
-//   · 通过 outbound headers provider 注入到官方域名（productManager endpoint / trusted
-//     origins / Tencent signin）的请求：X-Device-Token；失败/超时按场景省略或写
-//     X-Device-Token-Error（TIMEOUT / TURING_UNAVAILABLE …）
-//
-// 插件侧做法：复用用户本机安装的 WorkBuddy 里的 SDK（零 npm 依赖、不打包 DLL）；
-// 找不到 WorkBuddy / SDK 加载失败 / 非对应 realm 时静默省略，请求照旧发出。
-// token 是设备级的，按进程缓存 5 分钟，后台刷新；首次最多等 2 秒（与官方
-// waitForInitialTuringDeviceToken 的 2000ms 预算一致）。
-
 import { createRequire } from "node:module"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { homedir } from "node:os"
@@ -22,7 +5,6 @@ import { join } from "node:path"
 import { regionOf } from "./context.mjs"
 
 const require = createRequire(import.meta.url)
-const TOKEN_TTL_MS = 5 * 60_000
 const REFRESH_AFTER_MS = 4 * 60_000
 const FIRST_WAIT_MS = 2000
 const FAIL_BACKOFF_MS = 30_000
@@ -46,7 +28,7 @@ const state = {
 function disabled() {
   if (testTokenSource) return false
   if (process.env.CPA_MULTI_TURING === "0" || process.env.CPA_MULTI_TURING === "off") return true
-  // node --test 子进程会自动带 NODE_TEST_CONTEXT；单测不要触发真实 SDK/网络
+
   if (process.env.NODE_TEST_CONTEXT) return true
   return false
 }
@@ -59,7 +41,6 @@ function readJson(path) {
   }
 }
 
-/** 从安装目录读取 product.json → channelId / productName / realm。 */
 function readProductConfig(installDir) {
   const candidates = []
   for (const res of ["resources", "Resources"]) {
@@ -97,7 +78,7 @@ function readFlatVersion(installDir) {
       const v = readFileSync(join(installDir, name), "utf8").trim()
       if (/^\d+\.\d+\.\d+/.test(v)) return v
     } catch {
-      /* not there */
+
     }
   }
   return ""
@@ -112,7 +93,7 @@ function sdkDirOf(installDir) {
 }
 
 function installCandidates() {
-  /** @type {{dir:string, version:string}[]} */
+
   const out = []
   if (process.env.CPA_WORKBUDDY_DIR) {
     out.push({ dir: process.env.CPA_WORKBUDDY_DIR, version: versionFromDir(process.env.CPA_WORKBUDDY_DIR) })
@@ -130,7 +111,7 @@ function installCandidates() {
   }
   for (const root of roots) {
     if (!existsSync(root)) continue
-    // 版本化目录：<root>/versions/<x.y.z>/resources/...（5.13.x 的 Windows 布局）
+
     const versions = join(root, "versions")
     if (existsSync(versions)) {
       for (const name of readdirSync(versions)) {
@@ -140,7 +121,7 @@ function installCandidates() {
     }
     out.push({ dir: root, version: readFlatVersion(root) })
   }
-  // 新版本优先
+
   return out
     .filter((c) => existsSync(join(sdkDirOf(c.dir), "index.cjs")))
     .sort((a, b) => compareVersions(b.version, a.version))
@@ -226,10 +207,6 @@ function startRefresh() {
   return p
 }
 
-/**
- * 取当前设备 token（可能等待最多 2 秒）；失败/未安装返回 ""。
- * @returns {Promise<string>}
- */
 export async function turingDeviceToken() {
   if (testTokenSource) {
     if (state.token && Date.now() - state.tokenAt < REFRESH_AFTER_MS) return state.token
@@ -243,7 +220,7 @@ export async function turingDeviceToken() {
   if (disabled()) return ""
   const now = Date.now()
   if (state.token) {
-    // 有缓存就先返回；接近过期时后台刷新，不阻塞请求
+
     if (now - state.tokenAt >= REFRESH_AFTER_MS && !state.inflight && now >= state.nextRetryAt) {
       void startRefresh()
     }
@@ -255,7 +232,6 @@ export async function turingDeviceToken() {
   return Promise.race([p, timeout]).then((t) => (typeof t === "string" ? t : ""))
 }
 
-/** 为 auth 对应的请求附加 X-Device-Token（realm 不匹配或不可用时原样返回）。 */
 export async function withTuringDeviceToken(headers, auth) {
   if (!testTokenSource) {
     if (disabled()) return headers
@@ -269,13 +245,11 @@ export async function withTuringDeviceToken(headers, auth) {
   return headers
 }
 
-/** 启动时预热（不等结果）。 */
 export function prefetchTuringDeviceToken() {
   if (!testTokenSource && disabled()) return
   void turingDeviceToken().catch(() => {})
 }
 
-/** 单测入口：设置假 token 源 / 重置缓存。 */
 export const _internals = {
   setTestTokenSource(fn) {
     testTokenSource = fn

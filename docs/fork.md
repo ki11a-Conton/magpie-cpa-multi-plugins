@@ -29,7 +29,7 @@
 ## 边界
 
 1. **`upstream/**` 只读。** 任何人（包括 AI 执行者）不得修改、删除、移动其中任何文件。
-   它是移植的可追溯性凭据：每个 `src/providers/*/PORT.md` 都用「文件 + 行号」引用它。
+   它是移植的可追溯性凭据：每个 `src/providers/*/docs/port/ 下的台账` 都用「文件 + 行号」引用它。
 2. **源目录只读。** `D:\Download games\cliproxyapi` 整棵树在本任务中只被读取与复制，
    没有写入、删除或重命名。复制用 `robocopy /E /XD .git`，复制前后文件数与总字节数一致
    （449 / 4.46 MB），可作为未改动源侧的旁证。
@@ -41,11 +41,11 @@
 - 上游是 **Go + CPA 插件 ABI**（C-shared library，由 CLIProxyAPI 宿主加载）。
 - 本包是 **Node + magpie 钩子**（`config` / `auth.*` / `provider.models`）。
 - 上游负责「账号池、调度、重试、面板、签到活动」；这些在 magpie 里由宿主自己做，
-  本包**不重写**它们。移植面与舍弃面写在 `docs/PORT-CONTRACT.md` §一，逐 provider 的
-  交割清单在各 `src/providers/*/PORT.md`。
+  本包**不重写**它们。移植面与舍弃面写在 `docs/protocol.md` §一，逐 provider 的
+  交割清单在各 `src/providers/*/docs/port/ 下的台账`。
 
 ## 跟踪上游
 
 上游改动后要同步时，按 §一 的分工判断：协议事实变了（端点/头/签名/字段）→ 必须跟；
-宿主侧机制变了（池/调度/面板）→ 与本包无关。`PORT.md` 里的行号引用会随上游漂移，
+宿主侧机制变了（池/调度/面板）→ 与本包无关。`docs/port/ 下的台账` 里的行号引用会随上游漂移，
 以「函数名」而非行号为准。

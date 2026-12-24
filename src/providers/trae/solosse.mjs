@@ -1,40 +1,15 @@
-// SOLO SSE（`llm_utils_chat`）→ OpenAI SSE。
-//
-// 上游事件（upstream/solosse.go:1-46 的头部注释给了真实样本）：
-//
-//   event:metadata     data: {...}                  会话建立
-//   event:timing_cost  data: {...}                  耗时
-//   event:output       data: {"response":"增量","reasoning_content":"思考增量",
-//                             "tool_calls":[...]}
-//   event:extra_info   data: {...}
-//   event:token_usage  data: {"prompt_tokens":21,"completion_tokens":142,...}
-//   event:done         data: {"finish_reason":"stop"}
-//   event:error        data: {"code":4001,"message":"..."}
-//
-// 两条比转换本身更重要的：
-//   ① **先看再说**：上游先发 metadata/timing，真正的失败常在第一个 output 之前到达。
-//      交回 Response 之前先读到「有内容的 output」或错误帧 —— 否则宿主会把 4001
-//      记成一次成功的空回答（v0.12.37 的 SOLO 全模型 4001 就是这个形状）。
-//   ② tool_calls 里的 `function_call` 要翻回 OpenAI 的 `function`，并丢掉
-//      namespace / partial_arguments 这类上游私货（sse_convert.go:63-75）。
-
 import { openAIChunk, sseResponse } from "../../core/sse.mjs"
 import { jsonResponse } from "../../core/errors.mjs"
 import { frameResponse } from "./errors.mjs"
-import { truncate } from "./util.mjs"
 import { carryCacheUsage } from "./cache-usage.mjs"
 
-/**
- * 逐条解析上游 SSE（支持 `data:` 定界与裸 JSON 行）。
- * @param {ReadableStream<Uint8Array>|null} body
- */
 export async function* soloEvents(body) {
   if (!body) return
   const reader = body.getReader()
   const decoder = new TextDecoder("utf-8", { fatal: false })
   let buffer = ""
   let event = ""
-  /** @type {string[]} */
+
   let data = []
   try {
     for (;;) {
@@ -72,21 +47,16 @@ export async function* soloEvents(body) {
     try {
       reader.releaseLock()
     } catch {
-      /* already released */
+
     }
   }
 }
 
-/**
- * 一条 SOLO 事件（upstream/solosse.go:109-144 的归一化）。
- * @param {string} name
- * @param {string} dataLine
- */
 export function parseEvent(name, dataLine) {
-  /** @type {any} */
+
   const out = { event: String(name ?? "").trim(), response: "", reasoning: "", toolCalls: null, usage: null, finishReason: "", errorCode: 0, errorMessage: "" }
   if (!dataLine) return out
-  /** @type {any} */
+
   let raw
   try {
     raw = JSON.parse(dataLine)
@@ -118,21 +88,20 @@ export function parseEvent(name, dataLine) {
   return out
 }
 
-/** 只保留 OpenAI 认的 tool_call 字段。 */
 export function normalizeToolCalls(list) {
   const items = Array.isArray(list) ? list : list && typeof list === "object" ? [list] : []
   if (!items.length) return null
-  /** @type {any[]} */
+
   const out = []
   for (const call of items) {
     if (!call || typeof call !== "object") continue
     const fn = call.function_call ?? call.function
     if (!fn || typeof fn !== "object") continue
-    /** @type {any} */
+
     const cleanFn = { name: String(fn.name ?? "") }
     if (typeof fn.arguments === "string") cleanFn.arguments = fn.arguments
     else if (fn.arguments && typeof fn.arguments === "object") cleanFn.arguments = JSON.stringify(fn.arguments)
-    /** @type {any} */
+
     const out2 = { type: "function", function: cleanFn }
     if (call.id) out2.id = call.id
     if (Number.isFinite(call.index)) out2.index = call.index
@@ -146,7 +115,7 @@ function usageFrame(usage) {
   const prompt = Number(usage.prompt_tokens ?? 0)
   const completion = Number(usage.completion_tokens ?? 0)
   const total = Number(usage.total_tokens ?? prompt + completion)
-  /** @type {any} */
+
   const out = carryCacheUsage(
     {
       prompt_tokens: Number.isFinite(prompt) ? prompt : 0,
@@ -160,20 +129,12 @@ function usageFrame(usage) {
   return out
 }
 
-/**
- * 流式：上游 SOLO SSE → OpenAI SSE。错误帧在首段正文前 → 给真正的错误状态。
- *
- * @param {Response} upstream
- * @param {{ model: string }} opts
- * @returns {Promise<Response>}
- */
 export async function soloStream(upstream, opts) {
   const model = String(opts.model ?? "")
   const id = `chatcmpl-trae-${Date.now().toString(36)}`
   const created = Math.floor(Date.now() / 1000)
   const it = soloEvents(upstream.body)
 
-  /** @type {any[]} */
   const buffered = []
   let started = false
 
@@ -190,7 +151,7 @@ export async function soloStream(upstream, opts) {
         break
       }
     }
-    // metadata / timing_cost / 空 output：留着不吐，等正文或错误
+
   }
 
   if (!started) {
@@ -215,7 +176,7 @@ export async function soloStream(upstream, opts) {
     const emitEvent = (ev) => {
       if (ev.event === "output") {
         const calls = normalizeToolCalls(ev.toolCalls)
-        /** @type {any} */
+
         const delta = {}
         if (ev.response) delta.content = ev.response
         if (ev.reasoning) delta.reasoning_content = ev.reasoning
@@ -261,18 +222,13 @@ export async function soloStream(upstream, opts) {
   return sseResponse(emit(), { headers: { "x-magpie-provider": "cpa-trae" } })
 }
 
-/**
- * 非流式：把 SOLO 流聚合成一个 chat.completion。
- * @param {Response} upstream
- * @param {{ model: string }} opts
- */
 export async function soloOnce(upstream, opts) {
   const model = String(opts.model ?? "")
-  /** @type {string[]} */
+
   const content = []
-  /** @type {string[]} */
+
   const reasoning = []
-  /** @type {Map<number, any>} */
+
   const calls = new Map()
   let finish = ""
   let usage = null
@@ -326,7 +282,6 @@ export async function soloOnce(upstream, opts) {
     )
   }
 
-  /** @type {any} */
   const message = { role: "assistant", content: content.join("") }
   if (reasoning.length) message.reasoning_content = reasoning.join("")
   if (calls.size) {
@@ -334,7 +289,7 @@ export async function soloOnce(upstream, opts) {
       .sort((a, b) => a[0] - b[0])
       .map(([, call]) => call)
   }
-  /** @type {any} */
+
   const out = {
     id: `chatcmpl-trae-${Date.now().toString(36)}`,
     object: "chat.completion",
@@ -351,9 +306,4 @@ export async function soloOnce(upstream, opts) {
   const u = usageFrame(usage)
   if (u) out.usage = u
   return jsonResponse(out, 200)
-}
-
-/** 流内错误的可读文案（诊断用）。 */
-export function describeFrameError(err) {
-  return `code=${err?.code ?? "?"} ${truncate(err?.message ?? "", 160)}`
 }

@@ -1,18 +1,3 @@
-// Client Request Signing V4 —— 智谱客户端的每请求签名（Ed25519 + PoW）。
-//
-// 移植自 upstream/cpa-multi-plugins/plugins/zcode/signing.go
-// （镜像 ZCode 3.9.1 `ClientRequestSigningV4Signer`）。
-//
-// 全链**fail-open**，与官方客户端一致：门禁关/不可达、握手失败 → 不带签名直接发。
-// 判据是「签名是加速器，不是门票」—— 上游对未签名请求照样回 200，只是某些
-// 风控通道不认。
-//
-// 三条消息模板全部用**换行**连接（空格连接被上游拒收，源注释写的是字节级实证）：
-//   握手 HMAC   "get_sign_key\n{apiKeyId}\n{ts}\n{nonce}"
-//   业务 Ed25519 "{apiKeyId}\n{ts}\n{version}\n{sessionId}\n{nonce}"
-//   PoW seed    sha256("{apiKeyId}\nzcode\n{sessionId}\n{ts}") hex[:32]
-//   PoW 答案    sha256("{seed}\n{candidate}") 前 8 bit 为 0
-
 import { createDecipheriv, createHash, createHmac, createPrivateKey, hkdfSync, randomBytes, sign as edSign } from "node:crypto"
 import { req } from "../../core/http.mjs"
 import { identityConfig, llmIdentityHeaders } from "./identity.mjs"
@@ -27,22 +12,17 @@ const POW_BITS = 8
 const NONCE_BYTES = 16
 const POW_NONCE_BYTES = 12
 const GATE_TTL_MS = 60 * 60_000
-const GATE_FAIL_COOLDOWN_MS = 60_000
 const GATE_UNAVAILABLE_COOLDOWN_MS = 30_000
 
-/** 永不免签的路径（signing.go isUnsignedChatPath）。 */
 const UNSIGNED_PATHS = new Set([
   "/api/v1/zcode-plan/anthropic/v1/messages",
   "/api/v1/zcode-plan/chat/completions",
   "/api/v1/off-peak/anthropic/v1/messages",
 ])
 
-/** 上游签名拒绝码，出现才走重签/绕过梯子。 */
 export const VERIFY_SIGNATURE_INVALID = "VERIFY_SIGNATURE_INVALID"
 export const VERIFY_APIKEY_EXPIRED = "VERIFY_APIKEY_EXPIRED"
 
-/** origin + credential 指纹 → 签名状态。**键里不带明文凭据**。 */
-/** @type {Map<string, { gateEnabled: boolean, gateExpiresAt: number, gateNegUntil: number, privateKey: any, bypass: boolean }>} */
 const states = new Map()
 
 function stateKey(host, credential) {
@@ -60,16 +40,10 @@ function stateFor(host, credential) {
   return st
 }
 
-/** HKDF-SHA256，32 字节。 */
 function hkdf32(secret, info) {
   return Buffer.from(hkdfSync("sha256", Buffer.from(secret, "utf8"), Buffer.from(KDF_SALT, "utf8"), Buffer.from(info, "utf8"), 32))
 }
 
-/**
- * 拆 `{apiKeyId}.{apiKeySecret}`：必须**恰好一个**点，且两段都非空。
- * 单段凭据（bigmodel 回落形态）跳过签名 —— 它本来就没法签。
- * @param {string} credential
- */
 export function parseSigningCredential(credential) {
   const s = String(credential ?? "")
   const dot = s.indexOf(".")
@@ -80,20 +54,12 @@ export function parseSigningCredential(credential) {
   return { apiKeyId, apiKeySecret }
 }
 
-/** 握手签名：base64(HMAC-SHA256(HKDF(secret,'getSignKey_hmac'), 模板))。 */
 export function handshakeSignature(secret, apiKeyId, ts, nonce) {
   const key = hkdf32(secret, KDF_INFO_HMAC)
   const message = `${HANDSHAKE_METHOD}\n${apiKeyId}\n${ts}\n${nonce}`
   return createHmac("sha256", key).update(message, "utf8").digest("base64")
 }
 
-/**
- * 解出 Ed25519 私钥：AES-256-GCM(PKCS8, key=HKDF(secret,'ed25519_priv'),
- * iv=前 12B, AAD=apiKeyId, tag=末 16B)。
- * @param {string} apiKeyId
- * @param {string} secret
- * @param {string} privateCipher base64
- */
 export function decryptSigningPrivateKey(apiKeyId, secret, privateCipher) {
   const blob = Buffer.from(String(privateCipher ?? ""), "base64")
   if (blob.length <= 12 + 16) throw new Error("privateCipher 太短")
@@ -108,7 +74,6 @@ export function decryptSigningPrivateKey(apiKeyId, secret, privateCipher) {
   return createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" })
 }
 
-/** 一次握手：拿回这个凭据的 Ed25519 私钥。 */
 async function performHandshake(origin, apiKeyId, apiKeySecret, now = Date.now()) {
   const ts = String(now)
   const nonce = randomBytes(NONCE_BYTES).toString("hex")
@@ -129,7 +94,6 @@ async function performHandshake(origin, apiKeyId, apiKeySecret, now = Date.now()
   return decryptSigningPrivateKey(apiKeyId, apiKeySecret, cipher)
 }
 
-/** PoW：找 candidate 使 sha256(seed + "\n" + candidate) 前 8 bit 为 0。 */
 export function createProofOfWork(apiKeyId, sessionId, ts, random = randomBytes) {
   const seed = createHash("sha256")
     .update(`${apiKeyId}\n${APP_ID}\n${sessionId}\n${ts}`, "utf8")
@@ -153,16 +117,11 @@ function hasLeadingZeroBits(buf, bits) {
   return (buf[full] & mask) === 0
 }
 
-/** 业务签名：base64(Ed25519(模板))。 */
 export function signBusinessMessage(privateKey, apiKeyId, ts, appVersion, sessionId, nonce) {
   const message = `${apiKeyId}\n${ts}\n${appVersion}\n${sessionId}\n${nonce}`
   return edSign(null, Buffer.from(message, "utf8"), privateKey).toString("base64")
 }
 
-/**
- * 门禁探针：GET /api/v1/agent/configs → data.codingPlanSignature.enable。
- * 带 1h 正缓存 + 失败短负缓存。
- */
 async function gateEnabled(origin, st, credential, now) {
   if (now < st.gateExpiresAt) return st.gateEnabled
   if (now < st.gateNegUntil) return false
@@ -187,29 +146,18 @@ async function gateEnabled(origin, st, credential, now) {
   if (unavailable) {
     st.gateNegUntil = now + GATE_UNAVAILABLE_COOLDOWN_MS
   } else {
-    // 成功（无论 enabled 还是 disabled）：正缓存 1h，**并清掉负缓存**。
-    // Go 源在这里 `st.gateNegUntil = time.Time{}`；不清的话一次网络失败会让
-    // 签名在负缓存期内永远关闭，即使网络已经恢复。
+
     st.gateExpiresAt = now + GATE_TTL_MS
     st.gateNegUntil = 0
   }
   return enabled
 }
 
-/** 永不免签的路径？ */
 export function isUnsignedChatPath(path) {
   const p = String(path ?? "").replace(/\/+$/, "")
   return UNSIGNED_PATHS.has(p)
 }
 
-/**
- * 给一次请求加签名头。
- *
- * @param {Record<string, string>} headers 就地改（会塞 7 个头）
- * @param {{ url: string, credential: string, appVersion: string, sessionId: string,
- *           origin?: string, now?: number }} opts
- * @returns {Promise<boolean>} 是否真的签了
- */
 export async function signRequest(headers, opts) {
   try {
     const url = new URL(opts.url)
@@ -233,7 +181,7 @@ export async function signRequest(headers, opts) {
         privateKey = await performHandshake(origin, parsed.apiKeyId, parsed.apiKeySecret, now)
         st.privateKey = privateKey
       } catch {
-        return false // fail-open：签名失败就裸发
+        return false
       }
     }
 
@@ -255,15 +203,11 @@ export async function signRequest(headers, opts) {
     headers["X-Client-Pow"] = pow
     return true
   } catch {
-    // 签名是加速器，任何异常都不该阻断请求
+
     return false
   }
 }
 
-/**
- * 收到 401 VERIFY_* 之后怎么办（signing.go noteVerifyRejection）。
- * @returns {"resign" | "bypass" | ""}
- */
 export function noteVerifyRejection(url, credential, second) {
   try {
     const host = new URL(url).host
@@ -279,7 +223,6 @@ export function noteVerifyRejection(url, credential, second) {
   }
 }
 
-/** 这个 401 是不是签名类拒绝？ */
 export function isVerifyFailure(status, text) {
   if (Number(status) !== 401) return false
   let parsed
@@ -298,11 +241,6 @@ export function isVerifyFailure(status, text) {
   return false
 }
 
-/** 测试用。 */
 export function _resetSigner() {
   states.clear()
-}
-
-export function _stateCount() {
-  return states.size
 }

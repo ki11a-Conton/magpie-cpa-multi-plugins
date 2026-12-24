@@ -1,14 +1,3 @@
-// 请求路径：按模型 id 的谱系命名空间选通道，然后改写 + 转换 + 分错误。
-//
-//   `<name>` / `<name>-solo`  → CN IDE SOLO 通道（llm_utils_chat）
-//   `<name>-intl` / auto/work → Intl Web SOLO remote 通道（chat_sessions + events）
-//
-// 谱系对不上（CN 凭证收到 -intl 模型，或反过来）→ **模型级 403**：宿主会换一张
-// 凭证/换一个模型重试，而不会把这个账号标成登出。这是本插件最重要的一条分流。
-//
-// 依据：upstream/client.go:408-438（ChatStream）、sse_convert.go、
-//       intlupstream/client.go:255-568。
-
 import { jsonResponse, modelError } from "../../core/errors.mjs"
 import { CN, isIntlModel, sanitizeModelName, staticModels, variantOf } from "./context.mjs"
 import { soloHeaders } from "./headers.mjs"
@@ -43,7 +32,6 @@ export function loaderHook() {
           )
         }
 
-        /** @type {any} */
         const parsed = parseJson(
           typeof init?.body === "string"
             ? init.body
@@ -75,7 +63,7 @@ export function loaderHook() {
 
         if (intlModel) {
           const model = sanitizeModelName(requested, variant)
-          // 开场句脱敏同样作用于 Intl 通道（source 在两条 chat 路径前都调用）
+
           sanitizeMessages(messages)
           return wantsStream ? intlStream(auth, model, messages) : intlOnce(auth, model, messages)
         }
@@ -86,7 +74,6 @@ export function loaderHook() {
         const cacheCfg = cacheConfig()
         const cacheKey = cacheKeyFor(auth, prepared.body, variant, cacheCfg)
 
-        // 本地应答缓存（默认关闭，TRAE_CACHE=1 才生效）：命中时一个字节都不打上游
         if (cacheKey) {
           const hit = responseCache.lookup(cacheKey, cacheCfg)
           if (hit) {
@@ -100,11 +87,11 @@ export function loaderHook() {
 
         let lastStatus = 0
         let lastText = ""
-        // 设备形状修复用：这次聊天用哪套设备（可能是磁盘上记住的 15/64）
+
         const device = deviceForChat(auth, variant)
         for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
           if (attempt > 0) await sleep(RETRY_DELAYS_MS[attempt - 1], init?.signal)
-          /** @type {Response} */
+
           let res
           try {
             res = await fetch(target, {
@@ -128,8 +115,7 @@ export function loaderHook() {
             lastText = await res.text()
             return responseForUpstream(res.status, lastText, { model, upstreamStatus: res.status })
           }
-          // 上游 4011（流内错误、HTTP 200）本质是设备形状不匹配：用派生设备重发一次。
-          // 只对「历史 16/32 形状的凭证」做，且每个账号只会多打这一次（结果记盘）。
+
           const peek = await peekStreamError(res)
           if (peek.code === 4011) {
             const candidate = repairCandidate(auth, variant)
@@ -140,10 +126,10 @@ export function loaderHook() {
                 const recorded = cacheKey ? recordResponse(repaired.response, cacheKey, cacheCfg) : repaired.response
                 return wantsStream ? soloStream(recorded, { model }) : soloOnce(recorded, { model })
               }
-              // 派生设备也不行 → 记下来，之后不再为这个账号多打一次
+
               blockDerivedDevice(auth)
             }
-            // 走流内错误分流（frameResponse 认 4011 → 429 + 解释文案）
+
             let frame
             try {
               frame = JSON.parse(peek.raw)
@@ -152,7 +138,7 @@ export function loaderHook() {
             }
             return frameResponse(frame)
           }
-          // 记录成功的原始 SSE 以便后续相同请求回放（非阻塞，失败不影响客户端）
+
           const recorded = cacheKey ? recordResponse(res, cacheKey, cacheCfg) : res
           return wantsStream ? soloStream(recorded, { model }) : soloOnce(recorded, { model })
         }
@@ -163,22 +149,6 @@ export function loaderHook() {
   }
 }
 
-/**
- * 偷看 SSE 流开头的业务码（不消耗交还给宿主的那个响应）。
- *
- * Trae 的 4011 是 **HTTP 200 + 流内 event:error**，状态码层面看不出来；
- * 这里用 clone() 读一份开头，判断是不是 4011，原来的 Response 仍然完整
- * 地交给后续转换（clone 走 tee，两边的 body 独立）。
- *
- * 两个刻意的保守设计：
- *   · 只等一小段时间（1.5s）且只读一次——正常回答的首帧是 event:metadata，
- *     4011 的首帧就是 event:error，读一次足够，不能为了探测拖慢正常聊天；
- *   · **不 cancel** tee 出来的分支：undici 里 cancel 一半会等另一半被读走，
- *     而另一半正是要还给宿主的 body —— cancel 会直接死锁（本地实测卡 60s）。
- *
- * @param {Response} res
- * @returns {Promise<{ code: number, raw: string }>}
- */
 async function peekStreamError(res) {
   if (!res.body || res.bodyUsed) return { code: 0, raw: "" }
   let text = ""
@@ -202,7 +172,7 @@ async function peekStreamError(res) {
     try {
       reader?.releaseLock()
     } catch {
-      /* 释放锁失败无所谓 */
+
     }
   }
   if (!/event:error/.test(text)) return { code: 0, raw: "" }
@@ -217,10 +187,6 @@ async function peekStreamError(res) {
   return { code, raw: m[1] }
 }
 
-/**
- * 用另一套设备重发一次（设备形状修复）。
- * @returns {Promise<{ response: Response, is4011: boolean } | undefined>}
- */
 async function retryWithDevice(auth, variant, device, target, body, signal) {
   try {
     const res = await fetch(target, {
@@ -237,7 +203,6 @@ async function retryWithDevice(auth, variant, device, target, body, signal) {
   }
 }
 
-/** 给 ai-sdk 的 `/models` 探测（真实目录以 provider.models 为准）。 */
 function openAiModelList(variant) {
   const table = staticModels()
   const data = []

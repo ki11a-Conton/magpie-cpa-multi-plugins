@@ -1,14 +1,6 @@
-// SSE plumbing: read upstream frames, emit OpenAI frames, never touch a stream twice.
-//
-// The single rule that outranks everything here: **do not read the body inside
-// `loader.fetch` unless you are replacing it**. A Response whose body was already
-// drained reaches the client as "only the first chunk" with no error anywhere
-// (HOOKS 二 · 坑 8, §六).
-
-/** Response with additional headers, same body stream, byte-length headers dropped. */
 export function passThrough(response, extraHeaders = {}) {
   const headers = new Headers(response.headers)
-  // The body is re-wrapped, so any declared length is a lie. Must go.
+
   headers.delete("content-length")
   headers.delete("content-encoding")
   for (const [k, v] of Object.entries(extraHeaders ?? {})) {
@@ -18,12 +10,6 @@ export function passThrough(response, extraHeaders = {}) {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
-/**
- * Yield `{ event, data }` for each SSE frame of a Response body.
- * Handles CRLF, multi-line `data:`, a BOM, and a stream that ends without `[DONE]`.
- * @param {Response} response
- * @returns {AsyncGenerator<{ event: string, data: string }>}
- */
 export async function* sseEvents(response) {
   if (!response.body) return
   const reader = response.body.getReader()
@@ -46,7 +32,7 @@ export async function* sseEvents(response) {
           data = []
           continue
         }
-        if (line.startsWith(":")) continue // comment / keep-alive
+        if (line.startsWith(":")) continue
         const colon = line.indexOf(":")
         const field = colon < 0 ? line : line.slice(0, colon)
         let v = colon < 0 ? "" : line.slice(colon + 1)
@@ -61,14 +47,13 @@ export async function* sseEvents(response) {
     try {
       reader.releaseLock()
     } catch {
-      /* already released */
+
     }
   }
 }
 
-/** Parse a whole SSE body that arrived as text (non-streaming fallback paths). */
 export function parseSSE(text) {
-  /** @type {{ event: string, data: string }[]} */
+
   const out = []
   let event = ""
   let data = []
@@ -91,12 +76,6 @@ export function parseSSE(text) {
   return out
 }
 
-/**
- * Wrap an async iterable of frames into an SSE `Response`.
- * A frame is either a JSON-serialisable chunk or a raw string (sent as-is).
- * @param {AsyncIterable<unknown>|Iterable<unknown>} frames
- * @param {{ headers?: Record<string,string>, done?: boolean, id?: string }} [opts]
- */
 export function sseResponse(frames, opts = {}) {
   const { headers = {}, done = true } = opts
   const encoder = new TextEncoder()
@@ -110,15 +89,14 @@ export function sseResponse(frames, opts = {}) {
         }
         if (done) controller.enqueue(encoder.encode("data: [DONE]\n\n"))
       } catch (err) {
-        // An error mid-stream cannot change the status code any more — surface it as
-        // an error frame so the client sees something instead of a silent truncation.
-        const message = String(/** @type {any} */ (err)?.message ?? err).replace(/\n/g, " ")
+
+        const message = String( (err)?.message ?? err).replace(/\n/g, " ")
         controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: { message, type: "upstream_stream_error" } })}\n\n`))
       } finally {
         try {
           controller.close()
         } catch {
-          /* already closed */
+
         }
       }
     },
@@ -135,9 +113,8 @@ export function sseResponse(frames, opts = {}) {
   })
 }
 
-/** One OpenAI chat.completion.chunk. */
 export function openAIChunk({ id, model, created, delta, finish_reason = null, usage }) {
-  /** @type {Record<string, any>} */
+
   const chunk = {
     id: id ?? `chatcmpl-${Date.now().toString(36)}`,
     object: "chat.completion.chunk",
@@ -149,10 +126,6 @@ export function openAIChunk({ id, model, created, delta, finish_reason = null, u
   return chunk
 }
 
-/**
- * Turn a non-streaming completion into the equivalent SSE sequence.
- * Used when the upstream only speaks non-streaming but the client asked for a stream.
- */
 export function singleShotToSSE(json, { model, id } = {}) {
   const choice = json?.choices?.[0] ?? {}
   const message = choice.message ?? {}
@@ -172,7 +145,6 @@ export function singleShotToSSE(json, { model, id } = {}) {
   return sseResponse(frames)
 }
 
-/** Map any vendor usage object onto the OpenAI token names. */
 export function normalizeUsage(u) {
   if (!u || typeof u !== "object") return undefined
   const prompt = num(u.prompt_tokens ?? u.input_tokens ?? u.promptTokens ?? u.inputTokens)
@@ -187,11 +159,6 @@ export function normalizeUsage(u) {
   return out
 }
 
-/**
- * Make sure a streaming request asks the upstream for the usage frame.
- * @param {string|Uint8Array|undefined} body
- * @returns {{ body: string|Uint8Array|undefined, changed: boolean, json: any }}
- */
 export function ensureStreamUsage(body) {
   if (typeof body !== "string" && !(body instanceof Uint8Array)) return { body, changed: false, json: undefined }
   const isBytes = body instanceof Uint8Array

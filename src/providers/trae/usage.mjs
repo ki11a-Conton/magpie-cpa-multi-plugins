@@ -1,17 +1,3 @@
-// 额度：积分池 + 快请求次数。
-//
-// CN/SOLO：`POST https://api.trae.cn/trae/api/v2/pay/ide_user_ent_usage`
-// Intl：   `POST https://grow-normal.trae.ai/trae/api/v1/pay/ide_user_ent_usage`
-//
-// 口径（官方 Web main.js cashier + upstream/client.go:1116-1184 CreditsPoolUsage）：
-//   积分池余额 = Σ max(credits_limit − credits_amount, 0)
-//   任一 credits_limit = −1 → 整体不限
-//   可见性过滤：product_type=3（PROMO_CODE）/ is_hide / status=3 的包不算
-//
-// ⚠ 这是「积分池」，与签到钱包（checkin_credits.status 的 credits）是两笔钱，
-//   别混在一起报；卡片上分开写。
-// ⚠ 快请求额度是次数型，limit 含 −1（全局无限）。
-
 import { usage as buildUsage } from "../../core/quota.mjs"
 import { CN, INTL, variantOf } from "./context.mjs"
 import { intlPayHeaders, ugHeaders } from "./headers.mjs"
@@ -25,10 +11,8 @@ function num(v) {
   return Number.isFinite(n) ? n : undefined
 }
 
-/** 社区口径的 paid plan product_type（Free 0 不算 paid；Express/Ultra/Pro+/Pro/Lite 算）。 */
 const PAID_PLAN_TYPES = new Set([100, 6, 4, 1, 8])
 
-/** 上游时间字段：秒/毫秒时间戳或 ISO/`YYYY-MM-DD HH:MM:SS` → 毫秒（读不出则 0）。 */
 function whenOf(v) {
   if (v == null || v === "") return 0
   if (typeof v === "number") {
@@ -42,7 +26,6 @@ function whenOf(v) {
   return Date.parse(s) || 0
 }
 
-/** 过滤掉不可见的包（product_type=3 / is_hide / status=3）。 */
 export function visiblePacks(json) {
   const list = json?.user_entitlement_pack_list ?? json?.data?.user_entitlement_pack_list ?? json?.Data?.UserEntitlementPackList
   if (!Array.isArray(list)) return []
@@ -55,7 +38,6 @@ export function visiblePacks(json) {
   })
 }
 
-/** EffectiveQuota：第一层带任一已知字段的 quota 整层生效，不跨层拼字段。 */
 function effectiveQuota(info) {
   const base = info?.quota ?? {}
   const subscription = info?.product_extra?.subscription_extra?.quota ?? {}
@@ -67,7 +49,6 @@ function effectiveQuota(info) {
   return packageExtra
 }
 
-/** 单个包的 quota/usage 数字对（两代字段名都认）。 */
 function packNumbers(p) {
   const info = p?.entitlement_base_info ?? {}
   const q = effectiveQuota(info)
@@ -80,10 +61,6 @@ function packNumbers(p) {
   }
 }
 
-/**
- * 积分池 + 快请求汇总（upstream/client.go:1064-1184 的合并口径）。
- * @param {any} json
- */
 export function summarize(json) {
   const packs = visiblePacks(json)
   const creditsBilling = Boolean(json?.is_credits_billing ?? json?.data?.is_credits_billing)
@@ -119,9 +96,6 @@ export function summarize(json) {
     }
     fastUsed += n.fastUsed
 
-    // 社区 credits() 的 free / until / lapsing：
-    // 有剩余且未过期的包中，charge_amount=0 且不是付费套餐的 → free；
-    // 最早到期的包决定 resetsAt/runsOut（积分到期就消失）。
     const left = n.creditsLimit === -1 || (n.creditsLimit > 0 && n.creditsAmount < n.creditsLimit)
     const end = whenOf(info.end_time ?? info.expire_time ?? p?.end_time ?? p?.expire_time)
     if (!(end && end > now && left)) continue
@@ -152,7 +126,7 @@ async function fetchUsage(auth) {
   const res = await fetch(url, {
     method: "POST",
     headers,
-    // 社区 trae 0.2.76 的请求体；require_usage 让 pack.usage 带上已用积分
+
     body: JSON.stringify({ require_usage: true, req_source: 0 }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   })
@@ -180,7 +154,7 @@ export function usageHook() {
 
     const hit = CACHE.get(key)
     const now = Date.now()
-    /** @type {any} */
+
     let s
     if (hit && now - hit.at < CACHE_MS) {
       s = hit.value
@@ -193,7 +167,6 @@ export function usageHook() {
       }
     }
 
-    /** @type {any[]} */
     const windows = []
     if (s.unlimited) {
       windows.push({ name: "积分池", textOnly: true, display: "不限量（上游返回 -1）" })
@@ -233,8 +206,6 @@ export function usageHook() {
       }
     }
 
-    // 全是 textOnly（不限量）时不能造占比窗口，但 usage() 需要至少一条可路由窗口；
-    // 这种情况下给 error 说明，让卡片保留文字而不进路由。
     if (!windows.some((w) => w.textOnly !== true)) {
       const text = windows.map((w) => `${w.name}：${w.display}`).join("；")
       return { plan: "Trae 积分", error: `额度不限量，无占比可算（${text}）`, windows: [] }
@@ -244,7 +215,6 @@ export function usageHook() {
   }
 }
 
-/** 测试用：清缓存。 */
 export function clearUsageCache() {
   CACHE.clear()
 }

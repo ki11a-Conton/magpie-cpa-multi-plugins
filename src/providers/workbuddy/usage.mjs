@@ -1,17 +1,3 @@
-// 额度：主路径对齐社区 `@magpie-community/opencode-workbuddy-auth`（MIT）的
-// `/billing/meter/get-user-resource-summary`（注意：该 meter 没有 `/v2` 前缀）：
-//   · 一次性返回资源包汇总 + CreditGroups（plan_base / plan_bonus / addon / benefit …）；
-//   · plan_base / 基础套餐积分归 "Credits"，其余（赠送/活动/充值）归 "Extra credits"；
-//   · 两者都有时再给一条 "Total credits" 作为真正参与路由的总窗口（前两条 aside）。
-// 旧的 `/v2/billing/meter/get-user-resource`（资源包明细）保留为降级路径。
-//
-// 归因：社区包 MIT，市场包名 @magpie-community/opencode-workbuddy-auth@0.2.75
-// （repository magpie-community/plugins packages/workbuddy，见 NOTICE.md）。
-//
-// ⚠ magpie 的窗口规则（core/quota.mjs）：`used` 是**百分比**，数量型给
-//   `amount`+`limit` 让它自己算；aside 窗口不能同时给 amount/limit，
-//   所以拆分出的 Credits / Extra credits 只带 used+display，真正路由走 Total。
-
 import { usage as buildUsage } from "../../core/quota.mjs"
 import { REALMS, regionOf } from "./context.mjs"
 import { billingHeaders } from "./headers.mjs"
@@ -22,14 +8,13 @@ const TIMEOUT_MS = 20_000
 const SUMMARY_PATH = "/billing/meter/get-user-resource-summary"
 const ENTERPRISE_PATH = "/billing/meter/get-enterprise-user-usage"
 const LEGACY_PATH = "/v2/billing/meter/get-user-resource"
-/** 每个账号一份读数缓存：宿主会频繁读卡片，别把计费接口打成限流。 */
+
 const CACHE = new Map()
 
 function pad(n) {
   return String(n).padStart(2, "0")
 }
 
-/** 上游要的是 `YYYY-MM-DD HH:MM:SS`（本地时间口径，billing.go:554）。 */
 function fmt(date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
     date.getMinutes(),
@@ -44,7 +29,6 @@ const num = (v) => {
 const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0+$/, "").replace(/\.$/, ""))
 const percent = (used, total) => (total > 0 ? Math.round(Math.max(0, Math.min(100, (used / total) * 100)) * 100) / 100 : 0)
 
-/** 社区包的 PLAN_CODES（WorkBuddy 客户端 resolveCreditGroup 的 planBase 口径）。 */
 const CODE = (n, s) => `TCACA_code_${n}_${s}`
 const PLAN_CODES = new Set([
   CODE("002", "AkiJS3ZHF5"),
@@ -73,11 +57,6 @@ function bucketOf(p) {
   return { total, used: Math.max(0, used) }
 }
 
-/**
- * 汇总 resource-summary → split 后的窗口（社区 usageOf 的核心口径）。
- * 返回值保持 { plan, windows } 供 auth.usage() 直接使用。
- * @param {any} sum
- */
 export function usageFromSummary(sum) {
   const plan = { total: 0, used: 0 }
   const extra = { total: 0, used: 0 }
@@ -121,7 +100,7 @@ export function usageFromSummary(sum) {
   }
 
   const planName = String(sum?.SubscriptionPackageName ?? "").trim() || (sum?.IsPaidUser ? "Pro" : "Free plan")
-  /** @type {any} */
+
   const out = { plan: planName, windows: [] }
   const total = plan.total + extra.total
   const totalUsed = plan.used + extra.used
@@ -153,7 +132,6 @@ export function usageFromSummary(sum) {
   return out
 }
 
-/** 企业（团队）账号：resource-summary 可能没有任何 Packages，走企业 meter（社区 #1904）。 */
 export function enterpriseUsage(data) {
   const limit = num(data?.limitNum)
   if (!(limit > 0)) return null
@@ -180,7 +158,6 @@ export function enterpriseUsage(data) {
   return { plan: "Enterprise", windows: [ww] }
 }
 
-/** 旧 `/v2` 资源包明细的逐分支解析（billing.go:484-541）；保留为降级路径。 */
 export function packageAmounts(pkg) {
   const n = (v) => {
     const x = Number(v ?? 0)
@@ -223,10 +200,6 @@ export function packageAmounts(pkg) {
   return { remain, used, size }
 }
 
-/**
- * 汇总旧 `/v2` 响应里的所有包。
- * @param {any} json
- */
 export function summarize(json) {
   const accounts = json?.Response?.Data?.Accounts ?? json?.data?.Response?.Data?.Accounts ?? json?.Accounts
   const list = Array.isArray(accounts) ? accounts : []
@@ -258,7 +231,6 @@ export function summarize(json) {
   return { packages: list.length, remain, used, size, resetsAt }
 }
 
-/** 旧 `/v2` 汇总 → 旧卡片窗口（降级路径；保持原有展示）。 */
 function legacyUsage(s) {
   if (!(s.size > 0)) {
     return {
@@ -337,13 +309,13 @@ export function usageHook() {
 
     const hit = CACHE.get(cacheKey)
     const now = Date.now()
-    /** @type {any} */
+
     let out
     if (hit && now - hit.at < CACHE_MS) {
       out = hit.value
     } else {
       let firstErr
-      // ① 社区口径：resource-summary（推荐；数据最干净，带 Plan/Extra 拆分）
+
       try {
         const sum = await fetchMeter(auth, SUMMARY_PATH)
         const built = usageFromSummary(sum)
@@ -351,7 +323,7 @@ export function usageHook() {
       } catch (err) {
         firstErr = err
       }
-      // ② 企业账号 summary 无 Packages 时走企业 meter
+
       if (!out?.windows?.length) {
         try {
           const ent = enterpriseUsage(await fetchMeter(auth, ENTERPRISE_PATH))
@@ -360,7 +332,7 @@ export function usageHook() {
           firstErr ??= err
         }
       }
-      // ③ 最后的降级：旧 /v2 资源包明细
+
       if (!out?.windows?.length) {
         try {
           const old = legacyUsage(summarize(await fetchResource(auth)))
@@ -379,7 +351,6 @@ export function usageHook() {
   }
 }
 
-/** 测试用：清缓存。 */
 export function clearUsageCache() {
   CACHE.clear()
 }

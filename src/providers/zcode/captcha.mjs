@@ -1,20 +1,3 @@
-// 阿里云验证码 verify param 铸造 —— CDP 直驱本机 Edge，零外部依赖。
-//
-// 背景（dj 的 zcode-claim-notes.md 实测）：ZCode 的领取接口把验证码校验排在 plan
-// 校验**之前**——不带有效 param 时任何 plan_id（连不存在的）都回 3007。想过领取，
-// 必须先铸一个阿里云 verify param。
-//
-// 为什么不复用 dj 的 zcode-mint-captcha.js：那个脚本 require('playwright-core')，
-// 而插件要发给**别人**用，朋友机器上没有 playwright-core。这里用 Node 内置的
-// WebSocket + child_process 走 Chrome DevTools Protocol，功能等价、零 npm 依赖。
-//
-// 两条实测约束（dj 2026-11-19 记录）：
-//   · **必须可见窗口**：headless 下阿里云 SDK 直接 sdk-fail（识别无头环境）。
-//     所以每次铸造会弹一个 Edge 窗口，拿到 param 后立刻关闭。
-//   · **每次新开浏览器进程**：同一页面连续 initAliyunCaptcha 到第 2 次就稳定 fail。
-//
-// 仅在「领取命中 3007」时调用，不要在每次签到都弹窗。
-
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
@@ -25,10 +8,6 @@ const EDGE_CANDIDATES = [
   "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
 ]
 
-// 与 dj 的 zcode-mint-captcha.js / 插件 panel.html 的 CAP_* 常量一致。
-// 2026-11-28 之后的正确做法：这三个值必须从 `GET /client/configs` 的 `configs.captcha`
-// 动态读（官方 readValidatedRequestVerificationConfig 校验 region/prefix/sceneId 三者
-// 都不能空）。这里保留常量作为**兜底**，调用方应优先传动态读到的值。
 const DEFAULT_SCENE = "11xygtvd"
 const DEFAULT_PREFIX = "no8xfe"
 const DEFAULT_REGION = "cn"
@@ -40,20 +19,10 @@ function findEdge() {
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
-/** 阿里云验证码 SDK 的地址（与页面里原来加载的同一个）。 */
 const CAPTCHA_SDK_URL = "https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"
 
-/** 进程内缓存：每次签到最多铸几个码，没必要反复下载同一个 226KB 脚本。 */
 let sdkCache = ""
 
-/**
- * 由 Node 侧直接下载验证码 SDK（带重试）。
- *
- * 2026-12-18 实测：让 Edge 页面自己 `<script src=o.alicdn.com>` 加载经常
- * `sdk-load-failed`（CDP 抓到 ERR_CONNECTION_RESET / ERR_SSL_BAD_RECORD_MAC_ALERT），
- * 而同一台机器用 Node/curl 直连该 URL 稳定 200。下载到内存后以**内联脚本**注入
- * 页面，就完全绕开了 Edge 的这条网络路径。
- */
 async function fetchCaptchaSdk() {
   if (sdkCache) return sdkCache
   let last
@@ -73,37 +42,26 @@ async function fetchCaptchaSdk() {
   throw new Error(`阿里云验证码 SDK 下载失败：${String(last?.message ?? last)}`)
 }
 
-/**
- * 在本机 Edge 里铸一个阿里云 verify param。
- *
- * @param {{ timeoutMs?: number, origin?: string, sceneId?: string, prefix?: string, region?: string }} [opts]
- *   `sceneId`/`prefix`/`region` 应来自 `client/configs.captcha`（动态读），缺省用内置常量。
- * @returns {Promise<string>} verify param（空串表示没铸到）
- * @throws {Error} 没有 Edge / DevTools 起不来 / SDK 失败
- */
 export async function mintCaptchaParam(opts = {}) {
   const edge = findEdge()
   if (!edge) throw new Error("本机没有找到 Microsoft Edge（msedge.exe），无法自动过验证码。请装一个，或去 ZCode 官方客户端手动领取。")
 
   const timeoutMs = opts.timeoutMs ?? 90_000
   const origin = opts.origin ?? "https://zcode.z.ai/"
-  // 落在一个极轻的页面（robots.txt，同源）而不是 chat.z.ai 首页：首页会并发加载
-  // 大量资源，实测更容易把到 o.alicdn.com 的连接挤成 ERR_CONNECTION_RESET；
-  // 同源的 robots.txt 秒开，document.body/head 立刻可用。
+
   const landing = /^https?:\/\//i.test(origin) ? `${origin.replace(/\/+$/, "")}/robots.txt` : origin
-  // 动态配置优先，空值退回内置常量（官方校验三值皆不可空）
+
   const sceneId = String(opts.sceneId ?? "").trim() || DEFAULT_SCENE
   const prefix = String(opts.prefix ?? "").trim() || DEFAULT_PREFIX
   const region = String(opts.region ?? "").trim() || DEFAULT_REGION
   const port = 9000 + Math.floor(Math.random() * 1500)
   const profile = join(tmpdir(), `cpa-zcode-captcha-${process.pid}-${Date.now().toString(36)}`)
 
-  // 先在 Node 侧把 SDK 下下来（失败不致命，页面里的 <script> 加载仍是兜底）
   let sdkSource = ""
   try {
     sdkSource = await fetchCaptchaSdk()
   } catch {
-    /* 退回页面 <script src> 加载 */
+
   }
 
   const proc = spawn(
@@ -113,7 +71,7 @@ export async function mintCaptchaParam(opts = {}) {
       "--no-first-run",
       "--disable-blink-features=AutomationControlled",
       `--user-data-dir=${profile}`,
-      // 2026-12-18：直接从目标页启动，比 about:blank 再 Page.navigate 稳。
+
       landing,
     ],
     { stdio: "ignore" },
@@ -121,7 +79,7 @@ export async function mintCaptchaParam(opts = {}) {
 
   let ws
   try {
-    // 等 DevTools 就绪（可见窗口启动较慢，给足 20 秒）
+
     let version
     for (let i = 0; i < 80; i++) {
       try {
@@ -131,7 +89,7 @@ export async function mintCaptchaParam(opts = {}) {
           break
         }
       } catch {
-        /* 还没起来 */
+
       }
       await delay(250)
     }
@@ -170,7 +128,6 @@ export async function mintCaptchaParam(opts = {}) {
         ws.send(JSON.stringify({ id, method, params }))
       })
 
-    // 落到真实页面再注入 SDK。Edge 已经带 landing 启动，这里只在必要时补一次导航。
     await call("Page.enable").catch(() => {})
     const here = await call("Runtime.evaluate", { expression: "location.href", returnByValue: true }).catch(() => undefined)
     const href = String(here?.result?.value ?? "")
@@ -179,7 +136,6 @@ export async function mintCaptchaParam(opts = {}) {
     }
     await delay(1200)
 
-    // 与 dj 的 zcode-mint-captcha.js 等价的页面内流程，但改成一个可 await 的表达式。
     const expression = `(async () => {
       // 等页面骨架就绪（直接带 URL 启动时 1.2s 偶尔还没解析出 body）
       for (let i = 0; i < 80; i++) {
@@ -273,17 +229,16 @@ export async function mintCaptchaParam(opts = {}) {
     try {
       ws?.close()
     } catch {
-      /* 已关 */
+
     }
     try {
       proc.kill()
     } catch {
-      /* 已退出 */
+
     }
   }
 }
 
-/** 本机能不能铸（只读检查，用于把「不能自动过码」提前告诉用户）。 */
 export function captchaAvailable() {
   return Boolean(findEdge())
 }

@@ -1,25 +1,6 @@
-// OpenAI Chat Completions body → Trae `llm_utils_chat` body。
-//
-// 输出是一份**白名单**，不是原 body 加字段（upstream/payload.go:183-234）：
-//
-//   { messages, function:"solo_work_lite", stream:true, config_name, model,
-//     tools?, tool_choice?, temperature/top_p/max_tokens/presence_penalty/
-//     frequency_penalty/seed/n?, reasoning_effort?, stop? }
-//
-// 丢掉的（客户端常用、上游不认）：reasoning_effort 之外的一切 thinking 类字段、
-// stream_options、response_format、user、metadata、agent 字段（后者会 4023
-// "model is unknown"）。max_tokens 缺省补 1e6 —— 上游默认把输出截在 128k。
-//
-// 依据：upstream/payload.go:21-356。
-
 import { DEFAULT_MODEL, functionFor, sanitizeModelName } from "./context.mjs"
 import { sanitizeMessages } from "./blocklist.mjs"
 
-/**
- * @param {unknown} body
- * @param {{ variant: string, resolvedModel?: string }} opts
- * @returns {{ body: string|Uint8Array|undefined, changed: boolean, json: any, model: string }}
- */
 export function prepareBody(body, opts) {
   const variant = opts.variant
   if (typeof body !== "string" && !(body instanceof Uint8Array)) {
@@ -27,7 +8,7 @@ export function prepareBody(body, opts) {
   }
   const isBytes = body instanceof Uint8Array
   const text = isBytes ? Buffer.from(body).toString("utf8") : body
-  /** @type {any} */
+
   let obj
   try {
     obj = JSON.parse(text)
@@ -38,18 +19,15 @@ export function prepareBody(body, opts) {
     return { body, changed: false, json: undefined, model: "" }
   }
 
-  // ①.5 开场句脱敏（blocklist.go）：只替换 DSH 指纹句，其余不动。
   sanitizeMessages(obj.messages)
 
-  // ① messages：content 字符串 → [{type:"text",text}]；developer → system；
-  //    assistant 的 tool_calls.function → function_call（上游 struct 用这个名字）
   if (Array.isArray(obj.messages)) {
     for (const m of obj.messages) {
       if (!m || typeof m !== "object") continue
       if (String(m.role ?? "") === "developer") m.role = "system"
 
       if (String(m.role ?? "") === "assistant" && Array.isArray(m.tool_calls)) {
-        /** @type {any[]} */
+
         const kept = []
         for (const tc of m.tool_calls) {
           if (!tc || typeof tc !== "object") continue
@@ -58,12 +36,12 @@ export function prepareBody(body, opts) {
             delete tc.function
           }
           const name = String(tc.function_call?.name ?? "").trim()
-          if (!name) continue // 上游 FunctionCall.Name 必填
+          if (!name) continue
           kept.push(tc)
         }
         if (!kept.length) {
           delete m.tool_calls
-          // 清空后没有正文的 assistant 占位整条丢掉（上游对空 assistant 会空流/报错）
+
           if (m.content === undefined || m.content === null) m.__drop = true
         } else {
           m.tool_calls = kept
@@ -74,13 +52,12 @@ export function prepareBody(body, opts) {
       if (typeof m.content === "string") {
         m.content = [{ type: "text", text: m.content }]
       }
-      // 已是数组 → 透传（多模态未实测，保守）
+
     }
   }
 
-  // ② 孤儿 tool 结果剔除：tool_call_id 不在任何 assistant tool_calls 里的整条删除
   if (Array.isArray(obj.messages)) {
-    /** @type {Set<string>} */
+
     const known = new Set()
     for (const m of obj.messages) {
       if (!m || typeof m !== "object") continue
@@ -91,7 +68,7 @@ export function prepareBody(body, opts) {
         if (id) known.add(id)
       }
     }
-    /** @type {any[]} */
+
     const kept = []
     for (const m of obj.messages) {
       if (!m || typeof m !== "object") continue
@@ -106,7 +83,6 @@ export function prepareBody(body, opts) {
     obj.messages = kept
   }
 
-  // ③ 模型名：宿主解析过的优先，然后剥命名空间后缀
   let model = String(obj.model ?? "")
   const resolved = String(opts.resolvedModel ?? "").trim()
   if (resolved) model = resolved
@@ -116,7 +92,6 @@ export function prepareBody(body, opts) {
   normalizeToolChoice(obj)
   normalizeTools(obj)
 
-  /** @type {Record<string, any>} */
   const out = {}
   if (obj.messages !== undefined) out.messages = obj.messages
   out.function = functionFor(variant)
@@ -140,13 +115,6 @@ export function prepareBody(body, opts) {
   return { body: isBytes ? Buffer.from(next, "utf8") : next, changed: true, json: out, model }
 }
 
-/**
- * tool_choice 归一成上游要的字符串形态。
- * - "none" / {type:"none"} → 删 tool_choice + 删 tools
- * - {type:"auto"|"required"} → 字符串
- * - {type:"function",function:{name}} → 该 name
- * upstream/payload.go:274-317。
- */
 export function normalizeToolChoice(obj) {
   if (!("tool_choice" in obj)) return
   const suppress = () => {
@@ -179,14 +147,10 @@ export function normalizeToolChoice(obj) {
   delete obj.tool_choice
 }
 
-/**
- * tools 归一：上游的 `function.parameters` 是 **string**，必须把对象序列化过去；
- * 缺 function 的条目剔除。upstream/payload.go:323-356。
- */
 export function normalizeTools(obj) {
   const raw = obj.tools
   if (!Array.isArray(raw) || !raw.length) return
-  /** @type {any[]} */
+
   const out = []
   for (const item of raw) {
     if (!item || typeof item !== "object") continue

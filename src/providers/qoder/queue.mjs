@@ -1,14 +1,3 @@
-// 10605 RESOURCE_LIMIT 排队票据（queue_retry.go 的 JS 移植，2026-12 版）。
-//
-// 上游可以拒绝一个请求并在 body 里塞「排队票据」：
-//   HTTP/Sse 信封 -> code 10605 -> subCode RESOURCE_LIMIT/CALL_COUNT_LIMIT
-//   -> {isQueued:true, modelKey, queueType, retryAfterSeconds, queueCount, waitTime}
-//
-// 票据不是账号故障：按票据自身的等待建议重试（有预算上限），等不了就快速
-// 失败（queue_limit 文案，宿主换号/换模型）。v0.8.69 起对浅队列（queueCount
-// <= 5）允许更长等待（75s 上限）且每个模型 5 分钟内只等一次；队头票据
-// （queueCount=0）直接快速重试最多 4 轮。
-
 export const QUEUE_CODE = "10605"
 export const QUEUE_SUB_CODE = "RESOURCE_LIMIT"
 const QUEUE_MARKER = "queue_limit"
@@ -27,7 +16,6 @@ const SHALLOW_DEPTH = 5
 const FAST_WINDOW_MS = 12_000
 const SLOW_WINDOW_MS = 5 * 60_000
 
-/** 宽松数字解析：数字 / 数字字符串 / null → number。 */
 function num(v) {
   if (v === undefined || v === null) return 0
   if (typeof v === "number") return Number.isFinite(v) ? v : 0
@@ -50,11 +38,6 @@ function jsonObjectString(v) {
   return t.startsWith("{") ? t : ""
 }
 
-/**
- * 解析排队票据（可嵌在 message/details 多层 JSON 字符串里）。
- * @param {string} body
- * @returns {any} sig（detected=false 表示不是 10605 票据）
- */
 export function parseQueueSignal(body) {
   const sig = {
     detected: false,
@@ -81,7 +64,7 @@ export function parseQueueSignal(body) {
 
 function walkQueueBody(s, sig, depth) {
   if (depth > 4 || !s.startsWith("{")) return
-  /** @type {any} */
+
   let obj
   try {
     obj = JSON.parse(s)
@@ -143,7 +126,6 @@ export function queueRetryAllowed(attempt, waitedMs, sig) {
   return attempt + 1 < max && waitedMs + wait <= TOTAL_BUDGET_MS
 }
 
-/** 每模型 pacing 簿记（跨账号共享，和源码的包级 map 一致）。 */
 const fastSpent = new Map()
 const slowSpent = new Map()
 
@@ -152,13 +134,6 @@ function ladderAvailable(map, key, windowMs, now) {
   return !last || now - last >= windowMs
 }
 
-/**
- * 是否继续等待重试。attempt 已完成的排队重试次数（首发为 0）。
- * @param {number} attempt
- * @param {number} waitedMs
- * @param {any} sig
- * @param {number} [now]
- */
 export function queueRetryContinue(attempt, waitedMs, sig, now = Date.now()) {
   if (!sig?.detected || !queueRetryAllowed(attempt, waitedMs, sig) || !queueWorthWaiting(sig)) return false
   if (sig.emptyQueue && attempt === 0) {
@@ -204,10 +179,7 @@ export function queueExhaustedLine(sig, attempts, waitedMs) {
   return queueLimitLine(sig) + queueExhaustedNote(sig, attempts, waitedMs)
 }
 
-/** 测试用：清空 pacing 簿记。 */
 export function _resetQueuePacing() {
   fastSpent.clear()
   slowSpent.clear()
 }
-
-export const _internals = { MAX_ATTEMPTS, FAST_ATTEMPTS, WAIT_CEILING_MS, WAIT_CEILING_SHALLOW_MS, WAIT_CAP_MS, WAIT_CAP_SHALLOW_MS }

@@ -1,20 +1,3 @@
-// Intl 聊天通道：Web SOLO remote（`chat_sessions` + `events`）。
-//
-// 与 CN 完全不同的协议（upstream/client.go 那套 llm_utils_chat 在 Intl 上根本不存在）：
-//
-//   1. POST /chat_sessions
-//      body {mode, environment_id:"default", initial_message:{query, model_name,
-//            agent_type:"solo_agent_remote", model_selection_strategy, common_params},
-//            env:"remote", auto_create_project:false, origin:"web"}
-//      → data.{chat_session_id, message_id}
-//   2. GET  /chat_sessions/{id}/events?reply_to_message_id={messageID}   （SSE）
-//
-// 事件：`plan_item`（累积的 thought，按 item id 分片）、`token_usage`、`done`、`error`。
-// plan_item 的 thought 是**累积**的，必须按 item id 记全长、只吐新增的那一段
-// （intlupstream/client.go:369-404）—— 直接当增量吐会重复整段思考。
-//
-// 依据：intlupstream/client.go:28-568。
-
 import { openAIChunk, sseResponse } from "../../core/sse.mjs"
 import { jsonResponse } from "../../core/errors.mjs"
 import { frameResponse } from "./errors.mjs"
@@ -25,7 +8,6 @@ import { carryCacheUsage } from "./cache-usage.mjs"
 
 const STREAM_TIMEOUT_MS = 5 * 60_000
 
-/** 模型名 → (mode, strategy, model_name)（intlupstream/client.go:160-178）。 */
 export function resolveMode(model) {
   const m = String(model ?? "").trim().toLowerCase()
   if (m === "work" || m === "auto-work" || m === "solo-work") return { mode: "work", strategy: "auto", modelName: "" }
@@ -33,9 +15,8 @@ export function resolveMode(model) {
   return { mode: "code", strategy: "manual", modelName: String(model ?? "").trim().replace(/-intl$/, "") }
 }
 
-/** OpenAI messages → Trae 的 query 串（一个 JSON 数组，里面是文本块）。 */
 export function flattenQuery(messages) {
-  /** @type {string[]} */
+
   const parts = []
   for (const m of Array.isArray(messages) ? messages : []) {
     if (!m || typeof m !== "object") continue
@@ -54,7 +35,6 @@ export function flattenQuery(messages) {
   return JSON.stringify([{ type: "text", data: { content: parts.join("\n\n") } }])
 }
 
-/** common_params（intlupstream/client.go:180-202）。 */
 export function commonParams(auth, mode) {
   const meta = auth?.metadata ?? {}
   return JSON.stringify({
@@ -77,7 +57,6 @@ export function commonParams(auth, mode) {
   })
 }
 
-/** 建会话，返回 {sessionId, messageId}。 */
 export async function createSession(auth, model, messages) {
   const { mode, strategy, modelName } = resolveMode(model)
   const body = {
@@ -104,7 +83,7 @@ export async function createSession(auth, model, messages) {
   })
   const text = await res.text()
   if (res.status >= 400) throw Object.assign(new Error(`create_session HTTP ${res.status}: ${truncate(text, 160)}`), { status: res.status })
-  /** @type {any} */
+
   let json
   try {
     json = JSON.parse(text)
@@ -119,7 +98,6 @@ export async function createSession(auth, model, messages) {
   return { sessionId, messageId }
 }
 
-/** 逐条读 events SSE。 */
 export async function* intlEvents(auth, sessionId, messageId) {
   const url = `${INTL.base}/chat_sessions/${encodeURIComponent(sessionId)}/events?reply_to_message_id=${encodeURIComponent(messageId)}`
   const res = await fetch(url, { method: "GET", headers: intlHeaders(auth), signal: AbortSignal.timeout(STREAM_TIMEOUT_MS) })
@@ -132,7 +110,7 @@ export async function* intlEvents(auth, sessionId, messageId) {
   const decoder = new TextDecoder("utf-8", { fatal: false })
   let buffer = ""
   let event = ""
-  /** @type {string[]} */
+
   let data = []
   try {
     for (;;) {
@@ -162,22 +140,18 @@ export async function* intlEvents(auth, sessionId, messageId) {
     try {
       reader.releaseLock()
     } catch {
-      /* already released */
+
     }
   }
 }
 
-/**
- * plan_item 里累积的 thought → 新增片段。
- * 上游对同一个 item id 每次发的是**当前全长**，这里只吐增长的部分。
- */
 export function thoughtTracker() {
-  /** @type {string[]} */
+
   const order = []
-  /** @type {Map<string, string>} */
+
   const seen = new Map()
   let sent = 0
-  return function take(data) {
+  return function (data) {
     const id = String(data?.id ?? "")
     if (!id) return ""
     if (!seen.has(id)) order.push(id)
@@ -199,7 +173,6 @@ function usageOf(data) {
   return carryCacheUsage({ prompt_tokens: prompt, completion_tokens: completion, total_tokens: total }, data)
 }
 
-/** 一个事件 → 统一形状（流式与聚合共用）。 */
 function classifyIntlEvent(name, raw) {
   if (name === "error") return { kind: "error", code: Number(raw?.code ?? 0), message: String(raw?.message ?? raw?.msg ?? "") }
   if (name === "token_usage") return { kind: "usage", usage: usageOf(raw) }
@@ -208,7 +181,6 @@ function classifyIntlEvent(name, raw) {
   return { kind: "other" }
 }
 
-/** Intl 流式。 */
 export async function intlStream(auth, model, messages) {
   const id = `chatcmpl-trae-${Date.now().toString(36)}`
   const created = Math.floor(Date.now() / 1000)
@@ -228,13 +200,13 @@ export async function intlStream(auth, model, messages) {
 
 async function* eventsToFrames(auth, session, ctx) {
   const take = thoughtTracker()
-  /** @type {any} */
+
   let usage = null
   let finish = "stop"
   yield openAIChunk({ id: ctx.id, model: ctx.model, created: ctx.created, delta: { role: "assistant" } })
   try {
     for await (const { event, data } of intlEvents(auth, session.sessionId, session.messageId)) {
-      /** @type {any} */
+
       let raw
       try {
         raw = JSON.parse(data)
@@ -267,7 +239,6 @@ async function* eventsToFrames(auth, session, ctx) {
   if (usage) yield { ...openAIChunk({ id: ctx.id, model: ctx.model, created: ctx.created, delta: {} }), choices: [], usage }
 }
 
-/** Intl 非流式：把整条流收成一个 chat.completion。 */
 export async function intlOnce(auth, model, messages) {
   let session
   try {
@@ -279,13 +250,13 @@ export async function intlOnce(auth, model, messages) {
     )
   }
   const take = thoughtTracker()
-  /** @type {string[]} */
+
   const chunks = []
-  /** @type {any} */
+
   let usage = null
   let finish = "stop"
   for await (const { event, data } of intlEvents(auth, session.sessionId, session.messageId)) {
-    /** @type {any} */
+
     let raw
     try {
       raw = JSON.parse(data)
@@ -307,7 +278,7 @@ export async function intlOnce(auth, model, messages) {
       if (piece) chunks.push(piece)
     }
   }
-  /** @type {any} */
+
   const out = {
     id: `chatcmpl-trae-${Date.now().toString(36)}`,
     object: "chat.completion",
@@ -317,11 +288,6 @@ export async function intlOnce(auth, model, messages) {
   }
   if (usage) out.usage = usage
   return jsonResponse(out, 200)
-}
-
-/** 诊断：把上游 body 里可能的错误码提出来。 */
-export function intlErrorHint(text) {
-  return truncate(text, 160)
 }
 
 export { sanitizeModelName }

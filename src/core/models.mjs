@@ -1,21 +1,3 @@
-// Model entries — two shapes that are *not* interchangeable.
-//
-//   config hook  (`cfg.provider[id].models`)  → OpenCode `#quick` shape
-//       { id, apiId, name, attachment, modalities: { input: ["text","image"], output: ["text"] },
-//         tool_call: true, reasoning: false, limit: { context, output } }
-//
-//   provider.models (per account)             → OpenCode `Model` shape
-//       { id, name, api: { id, url, npm }, status: "active",
-//         capabilities: { reasoning, attachment, toolcall, input: {text,image,audio,video,pdf}, output: {text} },
-//         limit: { context, output } }
-//
-// Mixing them up raises nothing: tool calling or image input just goes quietly false
-// (HOOKS 十一之三). Two traps this file exists to close:
-//   · `capabilities.input.image` must be a *boolean*. Omitting it means "vendor said
-//     nothing", and magpie then votes with models.dev by bare model id — a text-only
-//     model that shares a name with a vision model gets treated as vision-capable.
-//   · `api.id` must be the upstream model id. Without it magpie sends the array index.
-
 import { readJson, writeJsonAtomic, cacheDir } from "./store.mjs"
 import { join } from "node:path"
 
@@ -23,20 +5,12 @@ export const DEFAULT_OUTPUT = 32_000
 export const DEFAULT_CONTEXT = 128_000
 export const SDK = "@ai-sdk/openai-compatible"
 
-/** The five modality keys, all explicit. Never omit `image`. */
 export const TEXT_INPUT = Object.freeze({ text: true, image: false, audio: false, video: false, pdf: false })
 export const VISION_INPUT = Object.freeze({ text: true, image: true, audio: false, video: false, pdf: false })
 
-/**
- * One entry in the `config` hook's static table.
- * @param {{ id: string, name?: string, apiId?: string, context?: number, output?: number,
- *           vision?: boolean, tools?: boolean, reasoning?: boolean, searches?: boolean,
- *           attachment?: boolean, free?: boolean, rate?: number|string, rateWas?: number|string,
- *           decide?: boolean, fast?: boolean, family?: string, release_date?: string }} m
- */
 export function configModel(m) {
   const vision = Boolean(m.vision)
-  /** @type {Record<string, any>} */
+
   const out = {
     id: m.id,
     name: m.name ?? m.id,
@@ -58,13 +32,9 @@ export function configModel(m) {
   return out
 }
 
-/**
- * One entry for `provider.models`.
- * @param {Record<string, any>} m same fields as `configModel` plus `url`
- */
 export function providerModel(m) {
   const vision = Boolean(m.vision)
-  /** @type {Record<string, any>} */
+
   const out = {
     id: m.id,
     name: m.name ?? m.id,
@@ -92,9 +62,8 @@ export function providerModel(m) {
   return out
 }
 
-/** Convert a config-shape table into a provider-shape table (used by the default `models` hook). */
 export function configToProvider(table, { url, npm = SDK, apiIdOf } = {}) {
-  /** @type {Record<string, any>} */
+
   const out = {}
   for (const [id, m] of Object.entries(table ?? {})) {
     const vision = Array.isArray(m?.modalities?.input) && m.modalities.input.includes("image")
@@ -123,22 +92,6 @@ export function configToProvider(table, { url, npm = SDK, apiIdOf } = {}) {
   return out
 }
 
-/** Build a table from an array of descriptors (either shape). */
-export function buildCatalog(list, { shape = "config", url, npm = SDK } = {}) {
-  /** @type {Record<string, any>} */
-  const out = {}
-  for (const m of list ?? []) {
-    if (!m?.id) continue
-    out[m.id] = shape === "provider" ? providerModel({ url, npm, ...m }) : configModel(m)
-  }
-  return out
-}
-
-/**
- * Model catalogue snapshot: the last live list we managed to fetch. Three-state
- * degradation lives here — a transient failure returns the snapshot, never an empty
- * table (HOOKS 坑 17).
- */
 export function snapshotPath(providerId) {
   return join(cacheDir(), `cpa-multi-plugins-models-${providerId}.json`)
 }
@@ -156,20 +109,8 @@ export function writeSnapshot(providerId, models) {
   try {
     writeJsonAtomic(snapshotPath(providerId), { at: Date.now(), models })
   } catch {
-    /* a snapshot is an optimisation, never a reason to fail a request */
-  }
-}
 
-/**
- * Free-model rule (HOOKS 十一之二): `free` only when the vendor itself says the list
- * price is zero. `rate: 0` means "no multiplier was given" — it is *not* free.
- */
-export function freeOf(model) {
-  if (typeof model?.free === "boolean") return model.free
-  const price = model?.cost
-  if (!price) return false
-  const nums = [price.input, price.output, price.cache_read, price.cache_write]
-  return nums.every((n) => Number(n) === 0)
+  }
 }
 
 function positive(v, fallback) {

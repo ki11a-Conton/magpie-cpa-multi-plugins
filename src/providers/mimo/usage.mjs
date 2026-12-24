@@ -1,13 +1,3 @@
-// Quota for MiMo: `GET {base}/user/usage` plus a best-effort plan title.
-//
-// The wire answers `{code, data:{percent, resetAt, resetDate}}` where **percent is
-// what is LEFT** (verified against the desktop parser, not guessed). `resetDate`
-// null means "no active subscription" — that is rendered as such instead of a
-// meaningless percentage.
-//
-// Both lanes can read this surface. Window building goes through core/quota so the
-// card and the router agree, and `used` stays a 0-100 share.
-
 import { LANE_COOKIE, buildCookieHeader, cookieLaneHeaders, keyLaneHeaders, usageEndpointBase } from "./context.mjs"
 import { credentialOf } from "./loader.mjs"
 import { mintCredential, PassTokenExpired } from "./exchange.mjs"
@@ -27,7 +17,6 @@ function headersFor(cred) {
     : keyLaneHeaders(cred.sk)
 }
 
-/** One `/user/usage` GET against the credential's region. */
 async function readUsage(cred) {
   const base = usageEndpointBase(cred)
   const res = await req(`${base}/user/usage`, { headers: headersFor(cred), timeoutMs: 20_000 })
@@ -42,7 +31,6 @@ async function readUsage(cred) {
   return { data: env.data ?? {}, status: res.status }
 }
 
-/** Plan title: only when the subscription is actually ACTIVE. */
 async function readSubscription(cred) {
   try {
     const base = usageEndpointBase(cred)
@@ -67,7 +55,7 @@ export function usageHook() {
     try {
       out = await readUsage(cred)
     } catch (err) {
-      // Cookie lane: a stale ticket is worth exactly one re-mint before giving up.
+
       if (cred.lane === LANE_COOKIE && (err?.status === 401 || err?.status === 302)) {
         try {
           await mintCredential(cred, { regionMode: "auto" })
@@ -84,7 +72,7 @@ export function usageHook() {
     const data = out?.data ?? {}
     const resetDate = data.resetDate
     if (resetDate === null || resetDate === undefined || String(resetDate).trim() === "") {
-      // Canonical "no active subscription" state — never fabricate a percentage.
+
       return usage({ plan: cred.lane === LANE_COOKIE ? `MiMo · ${cred.region || "cn"}` : "MiMo · API Key", windows: [], error: "无有效订阅" })
     }
 
@@ -92,7 +80,6 @@ export function usageHook() {
     const plan = await readSubscription(cred)
     const planLabel = plan ?? (cred.lane === LANE_COOKIE ? `MiMo · ${String(cred.region || "cn").toUpperCase()}` : "MiMo · API Key")
 
-    /** @type {any[]} */
     const windows = []
     if (Number.isFinite(remaining)) {
       windows.push({
@@ -102,8 +89,7 @@ export function usageHook() {
         ...(Number.isFinite(Number(data.resetAt)) ? { resetsAt: Number(data.resetAt) } : {}),
       })
     } else {
-      // No routable percentage exists: core/quota deliberately rejects an
-      // all-text-only window list, so return an explicit empty-window error.
+
       return usage({ plan: planLabel, windows: [], error: `上游没有给 MiMo 额度百分比（重置${shortDate(resetDate)}）` })
     }
 

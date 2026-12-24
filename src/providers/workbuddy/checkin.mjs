@@ -1,26 +1,9 @@
-// auth.checkin —— CodeBuddy / WorkBuddy 的每日签到。
-//
-// 端点（billing.go fetchCheckinStatus / performCheckinCall）：
-//   查状态  POST {base}/v2/billing/meter/checkin-activity-status（主）
-//                {base}/v2/billing/meter/checkin-status（备）——两个视图 OR 合并
-//   签到    POST {base}/v2/billing/meter/daily-checkin
-//
-// 语义（checkin.go checkinOneAccount）：
-//   · 国际版（global）不支持签到 → ineligible（用「专家加油包」那条路，不在这里做）
-//   · 活动未开启（!Active）→ inactive（该账号暂无签到计划）
-//   · 今天已签（TodayCheckedIn）→ done
-//   · 刚签成功 → claimed + credit（TodayCredit / DailyCredit）+ streak（StreakDays）
-//   · 业务软失败（"already checked in"/"已签"/"今日"）→ done，不是失败
-//
-// magpie 每天（北京时间）自动调一次，卡片上的「签到」按钮调同一个。
-
 import { baseFor, normalizeRegion, regionOf } from "./context.mjs"
 import { billingHeaders } from "./headers.mjs"
 import { withTuringDeviceToken } from "./turing.mjs"
 import { req } from "../../core/http.mjs"
 import { parseJson } from "./util.mjs"
 
-/** 读一个状态端点；返回 { sum, hasTodayKey } 或 undefined（失败）。 */
 async function readStatusOnce(auth, path) {
   const base = baseFor(regionOf(auth))
   const headers = await withTuringDeviceToken(billingHeaders(auth), auth)
@@ -43,7 +26,7 @@ async function readStatusOnce(auth, path) {
     totalCredits: Number(data.total_credits ?? data.totalCredits ?? 0),
     activityName: String(data.activity_name ?? data.activityName ?? ""),
   }
-  // 签到日历里有今天 → 也算已签（字段缺失时的交叉证据，billing.go:389-395）
+
   const dates = data.checkin_dates ?? data.checkinDates
   if (Array.isArray(dates)) {
     const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" })
@@ -53,7 +36,6 @@ async function readStatusOnce(auth, path) {
   return { sum, hasTodayKey }
 }
 
-/** 两个状态端点 OR 合并（billing.go fetchCheckinStatus）。 */
 async function fetchCheckinStatus(auth) {
   let best
   let lastErr
@@ -68,7 +50,7 @@ async function fetchCheckinStatus(auth) {
     if (!got) continue
     if (!best) best = got.sum
     else {
-      // OR 合并布尔值，标量只补缺（billing.go mergeOR）
+
       best = {
         active: best.active || got.sum.active,
         todayCheckedIn: best.todayCheckedIn || got.sum.todayCheckedIn,
@@ -86,7 +68,6 @@ async function fetchCheckinStatus(auth) {
   return undefined
 }
 
-/** 发起一次签到（performCheckinCall）。 */
 async function performCheckinCall(auth) {
   const base = baseFor(regionOf(auth))
   const headers = await withTuringDeviceToken(billingHeaders(auth), auth)
@@ -107,7 +88,7 @@ export function checkinHook() {
     if (!access) return { outcome: "failed", message: "尚未登录，无法签到" }
 
     const region = normalizeRegion(regionOf(auth))
-    // 国际版（global）不支持签到：那条路是「专家加油包」，不在每日签到里做。
+
     if (region === "global") {
       return { outcome: "ineligible", message: "国际版（workbuddy.ai）账号不支持每日签到，请使用领取专家加油包" }
     }
@@ -116,7 +97,7 @@ export function checkinHook() {
     try {
       status = await fetchCheckinStatus(auth)
     } catch {
-      // 状态查询失败不致命：签到接口幂等，业务文案会告诉我们「已签」（checkin.go:326）。
+
       status = undefined
     }
 
@@ -151,7 +132,6 @@ export function checkinHook() {
       return { outcome: "failed", message: `签到接口上游故障（HTTP ${httpStatus}），稍后再试` }
     }
 
-    // 业务软失败（"already checked in"/"已签"/"今日"）→ done（checkin.go:360-363）
     const soft = `${msg} ${String(text ?? "")}`.toLowerCase()
     if (code !== 0 && (soft.includes("already") || soft.includes("已签") || soft.includes("今日"))) {
       return { outcome: "done", message: msg || "今天已经签到过了" }

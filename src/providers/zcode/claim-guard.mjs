@@ -1,14 +1,3 @@
-// 领取防风控护栏（claim_scheduler.go 的 2026-12-16 硬化，移植到 magpie）。
-//
-// 3012 / 3002 是账号风控/频率限制，连续重试会把冷却期翻倍拉长（实测：重试无效，
-// 隔 45/20/10 秒均仍 3012）。源码的做法：
-//   · 3012 → 账号 exponential hold（30m × 2^(strikes-1)，上限 6h）+ 全局 edge hold 10min
-//   · 3002 → 账号 exponential hold
-//   · 账号间串行 45s 间隔（同 IP 连续领多个账号是 3012 的诱因）
-//   · 成功/已领 → 清零 strikes
-// magpie 的 checkin 由宿主按天/手动触发，这里把护栏状态落盘（跨调用持久），
-// 在发现/领取前先检查，命中 hold 直接拒绝并不发任何请求。
-
 import { createHash } from "node:crypto"
 import { join } from "node:path"
 import { cacheDir, readJson, writeJsonAtomic } from "../../core/store.mjs"
@@ -42,7 +31,7 @@ function save(state) {
   try {
     writeJsonAtomic(guardPath(), state)
   } catch {
-    /* 护栏落盘失败不应打断领取 */
+
   }
 }
 
@@ -63,7 +52,6 @@ export function riskHoldMs(strikes) {
   return Math.min(hold, RISK_HOLD_CAP_MS)
 }
 
-/** 读取当前账号/全局是否在冷却中。 */
 export function checkClaimGuard(auth, now = Date.now()) {
   const state = load()
   const key = uidKey(auth)
@@ -77,7 +65,6 @@ export function checkClaimGuard(auth, now = Date.now()) {
   return { blocked: false }
 }
 
-/** 账号间串行间隔（源码 claimAccountGapBase = 45s）；返回还需等待的毫秒数。 */
 export function claimGapWaitMs(auth, now = Date.now()) {
   const state = load()
   const key = uidKey(auth)
@@ -93,11 +80,6 @@ export function markAttempt(auth, now = Date.now()) {
   save(state)
 }
 
-/**
- * 把一次领取结果折进护栏状态。
- * @param {any} auth
- * @param {string} kind 结果类别（ok/already_claimed/rate_limited/risk_control/captcha/login_required/quota_exhausted）
- */
 export function noteClaimOutcome(auth, kind, now = Date.now()) {
   const state = load()
   const key = uidKey(auth)
@@ -105,7 +87,7 @@ export function noteClaimOutcome(auth, kind, now = Date.now()) {
   const acct = { strikes: Number(prev.strikes ?? 0), holdUntil: Number(prev.holdUntil ?? 0), kind: String(prev.kind ?? "") }
 
   if (kind === "ok" || kind === "already_claimed") {
-    // 干净结果重置风险阶梯
+
     acct.strikes = 0
     acct.holdUntil = 0
     acct.kind = ""
@@ -128,7 +110,6 @@ export function noteClaimOutcome(auth, kind, now = Date.now()) {
   save(state)
 }
 
-/** 当前 strikes（展示/调试用）。 */
 export function riskStrikesOf(auth) {
   const state = load()
   return Number(state.accounts[uidKey(auth)]?.strikes ?? 0)
@@ -137,5 +118,3 @@ export function riskStrikesOf(auth) {
 export function resetClaimGuard() {
   save(emptyState())
 }
-
-export const _internals = { EDGE_HOLD_MS, RISK_HOLD_BASE_MS, RISK_HOLD_CAP_MS, ACCOUNT_GAP_MS }

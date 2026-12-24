@@ -313,7 +313,7 @@ CLI 2.176.0→2.181.0）。陈旧客户端代次本身就是风控信号。
 - ZCode 免费额度领取（活动/周末/Start Plan 三通道发现 + 逐个领取 + 3007 自动过验证码——CDP 直驱本机 Edge，零 npm 依赖，实测 4.2s 拿到 param）
 - WorkBuddy（CN）/ Trae（CN/SOLO）每日签到——magpie 每天北京时间自动调一次，卡片「签到」按钮同一个动作
 
-**v0.1.x 审查修复**：39 个 bug（P0×2 / P1×24 / P2×13），含 Qoder COSY 签名 `.undefined`（全废）、MiMo 登录失效降级成模型错误、ZCode 账务 URL 漏 `/api/v1`、Trae 认证头用错等，完整清单见 [AUDIT.md](./AUDIT.md)。
+**v0.1.x 审查修复**：39 个 bug（P0×2 / P1×24 / P2×13），含 Qoder COSY 签名 `.undefined`（全废）、MiMo 登录失效降级成模型错误、ZCode 账务 URL 漏 `/api/v1`、Trae 认证头用错等，完整清单见 [docs/audit.md](./docs/audit.md)。
 
 ## 安装
 
@@ -321,7 +321,7 @@ CLI 2.176.0→2.181.0）。陈旧客户端代次本身就是风控信号。
 magpie plugin add <解压后的文件夹>
 ```
 
-> 用**文件夹**形态安装（Release 里的 `cpa-multi-plugins-0.6.16-plugin.zip` 解压即得）。
+> 用**文件夹**形态安装（Release 里的 `cpa-multi-plugins-0.6.17-plugin.zip` 解压即得）。
 > 部分 magpie 版本对 `.tgz` 直接安装有「提示成功但没装上」的 bug。
 
 ## 验证
@@ -333,23 +333,23 @@ node scripts/check.mjs
 
 ## 已知边界
 
-- 非官方插件：上游接口随时会变。每个供应商目录的 `PORT.md` 写了「已知脆弱点」
+- 非官方插件：上游接口随时会变。每个供应商目录的 `docs/port/ 下的台账` 写了「已知脆弱点」
 - 本包的验证全部离线（fake fetch / mock）；真实账号的端到端登录/对话/签到未在开发机上跑过
 - ZCode 自动过验证码需要本机装有 **Microsoft Edge**（可见窗口弹约 4 秒）；没有 Edge 时验证码活动会提示去官方客户端手动领
 - 签到是宿主调度的：magpie 每天（北京时间）自动调一次，失败当天重试
 
 ## 许可
 
-MIT。协议层最初移植自 MIT 的 [mmqz/cpa-multi-plugins](https://github.com/mmqz/cpa-multi-plugins)（历史快照 `d5c0d01`，见 [FORK.md](./FORK.md)）；**当前实现由作者自维护的 cpa-multi-plugins 同步更新（已无外部上游，workbuddy 0.9.68 / qoder 0.8.70 / trae 0.12.86 / zai 0.4.5 / mimo 0.2.18）**。逐条出处见 [NOTICE.md](./NOTICE.md)。
+MIT。协议层最初移植自 MIT 的 [mmqz/cpa-multi-plugins](https://github.com/mmqz/cpa-multi-plugins)（历史快照 `d5c0d01`，见 [docs/fork.md](./docs/fork.md)）；**当前实现由作者自维护的 cpa-multi-plugins 同步更新（已无外部上游，workbuddy 0.9.68 / qoder 0.8.70 / trae 0.12.86 / zai 0.4.5 / mimo 0.2.18）**。逐条出处见 [NOTICE.md](./NOTICE.md)。
 
 
 ## 资产与校验
 
 | 文件 | 用途 |
 |---|---|
-| `cpa-multi-plugins-0.6.16-plugin.zip` | **用户装这个**：解压得到文件夹，`magpie plugin add <文件夹>`。内含 INSTALL.txt |
-| `cpa-multi-plugins-0.6.16.tgz` | npm 形态（`magpie plugin add <path.tgz>` 或 npm 依赖）；注意部分 magpie 版本对 tgz 直装有 bug，优先用 zip |
-| `cpa-multi-plugins-0.6.16-source.zip` | 源码包（GitHub 源码形态，无 upstream 快照与构建产物） |
+| `cpa-multi-plugins-0.6.17-plugin.zip` | **用户装这个**：解压得到文件夹，`magpie plugin add <文件夹>`。内含 INSTALL.txt |
+| `cpa-multi-plugins-0.6.17.tgz` | npm 形态（`magpie plugin add <path.tgz>` 或 npm 依赖）；注意部分 magpie 版本对 tgz 直装有 bug，优先用 zip |
+| `cpa-multi-plugins-0.6.17-source.zip` | 源码包（GitHub 源码形态，无 upstream 快照与构建产物） |
 
 ### SHA256
 

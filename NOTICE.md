@@ -13,10 +13,10 @@
 
 - 仓库：https://github.com/mmqz/cpa-multi-plugins
 - 许可：MIT，Copyright (c) 2026 mmqz
-- 位置：`upstream/cpa-multi-plugins/`（逐字复制，**只读**，见 `FORK.md` 记录的提交）
+- 位置：`upstream/cpa-multi-plugins/`（逐字复制，**只读**，见 `docs/fork.md` 记录的提交）
 - 用途：五个供应商（mimo / qoder / trae / workbuddy / zcode）的**全部协议事实** ——
   端点、请求头、请求体编解码、SSE 帧形状、登录流程、额度接口、模型目录、错误码分类。
-  每个 provider 目录下的 `PORT.md` 逐条写明「哪段 JS 对应哪个 .go 文件」。
+  每个 provider 目录下的 `docs/port/ 下的台账` 逐条写明「哪段 JS 对应哪个 .go 文件」。
 - 该仓库自己的上游出处（它 README 的 §Protocol Sources 列了完整链条，这里只记一级）：
   Sliverkiss/traework2api、Sliverkiss/cpa-plugin、OmniRoute、9router、cockpit-tools、
   TriDefender/zcode-api、zai-org/ZCode、router-for-me/CLIProxyAPI（插件 SDK/ABI）。
@@ -42,7 +42,7 @@
   - `src/hooks/loader.mjs`：`loader` 返回 `{baseURL, apiKey, headers, fetch}`、错误三级分流、
     非 ASCII 头必须编码 —— 本包 `src/core/errors.mjs`、`src/core/sse.mjs`
   - `src/refresh-lock.mjs`：一次性 refresh_token 的单飞 + 短回放 —— 本包 `src/core/refresh-lock.mjs`
-  - `AGENTS.md` / `HOOKS.md`：钩子契约的字段级说明（本包 `docs/PORT-CONTRACT.md` 的引用源）
+  - `AGENTS.md` / `HOOKS.md`：钩子契约的字段级说明（本包 `docs/protocol.md` 的引用源）
 
 ### magpie-community/plugins（qoder / workbuddy / trae / mimocode 等包）
 
@@ -78,10 +78,10 @@
     由 `scripts/make-icons.mjs` 内嵌为 data URI（magpie 的 `auth.icon` 只收
     `data:` / https，不能直接用内置名字符串）。
   - 本包为**零依赖 JavaScript 重写**，未复制社区包的构建产物；协议与口径来源以
-    上述版本为参考（见 `FEATURES.md` 0.6.0）。
+    上述版本为参考（见 `docs/features.md` 0.6.0）。
 
 ## 3. 边界
 
-- 本包**不是**厂商官方产物，接口随时可能变；`PORT.md` 里写明每处结论的来源与实测日期。
+- 本包**不是**厂商官方产物，接口随时可能变；`docs/port/ 下的台账` 里写明每处结论的来源与实测日期。
 - 上游 Go 仓库的许可正文见 `upstream/cpa-multi-plugins/LICENSE`，逐字保留。
 - 本包自身以 MIT 发布，正文见 `LICENSE`。

@@ -1,17 +1,6 @@
-// 仅供 Qoder model/list 使用：Go/net/http 允许 GET 携带签名 body，
-// Node fetch（undici）则在请求发出前直接抛 TypeError。
-// 用 node:http/node:https 保留上游要求的线形，不把这条特殊规则扩散到 core。
-
 import http from "node:http"
 import https from "node:https"
 
-/**
- * 发出一个带 body 的 GET，并读完整 JSON 响应。
- * 返回 core/http.req 在本调用方用到的子集：{ status, ok, text, json }。
- *
- * @param {string} rawUrl
- * @param {{ headers?: Record<string, string>, body?: string, timeoutMs?: number }} [opts]
- */
 export async function getJsonWithBody(rawUrl, opts = {}) {
   const url = new URL(rawUrl)
   if (url.protocol !== "https:" && url.protocol !== "http:") {
@@ -29,7 +18,7 @@ export async function getJsonWithBody(rawUrl, opts = {}) {
 
   return await new Promise((resolve, reject) => {
     const request = transport.request(url, { method: "GET", headers }, (response) => {
-      /** @type {Buffer[]} */
+
       const chunks = []
       response.on("data", (chunk) => chunks.push(Buffer.from(chunk)))
       response.on("error", reject)

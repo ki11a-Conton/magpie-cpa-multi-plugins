@@ -1,22 +1,3 @@
-// 登录：浏览器 OAuth（服务端发 state，客户端轮询）。
-//
-// 流程（oauth.go:141-296）：
-//   1. POST {base}/v2/plugin/auth/state?platform={platform}  body "{}"
-//      → data.{state, authUrl}
-//   2. 浏览器打开 authUrl，用户在厂商页面登录
-//   3. GET  {base}/v2/plugin/auth/token?state={state}
-//      → 业务码非 0 / 4xx = 还在等；data.{accessToken, refreshToken, expiresIn, domain}
-//   4. GET  {base}/v2/plugin/login/account?state={state}（Bearer）
-//      → uid / enterpriseId / nickname，拿不到就从 JWT claims 兜底
-//
-// 依据：oauth.go:141-461；PROTOCOL.md §codebuddy-cn。
-//
-// ⚠ 两条 magpie 规矩与这里的关系：
-//   · `authorize()` 不许**等用户**，也不该等网络 —— 轮询、换 token、取账号全在 `callback()`。
-//   · authUrl 是服务端发的 state 派生的，所以 authorize 里**后台**发起 auth/state，
-//     先把用户带到本机落地页（`/start`），落地页再 302 到真正的 authUrl。
-//     authorize 因此只等一次本地 bind（~1ms）。
-
 import { createServer } from "node:http"
 
 import { baseFor, normalizeRegion } from "./context.mjs"
@@ -27,10 +8,6 @@ const LOGIN_TTL_MS = 5 * 60_000
 const POLL_INTERVAL_MS = 1_500
 const ACCOUNT_RETRY_DELAYS_MS = [400, 800]
 
-/**
- * 调 auth/state 拿 {state, authUrl}。
- * @param {{ region: string, platform: string, timeoutMs?: number }} opts
- */
 export async function startLogin(opts) {
   const region = normalizeRegion(opts.region)
   const base = baseFor(region)
@@ -55,10 +32,6 @@ export async function startLogin(opts) {
   return { state, authUrl, region, platform: opts.platform }
 }
 
-/**
- * 轮询到登录完成。只在 `callback()` 里调用。
- * @param {{ state: string, region: string, platform: string, signal?: AbortSignal }} flow
- */
 export async function waitForLogin(flow) {
   const base = baseFor(flow.region)
   const headers = loginHeaders(flow.region)
@@ -78,7 +51,7 @@ export async function waitForLogin(flow) {
         signal: AbortSignal.timeout(30_000),
       })
     } catch (err) {
-      // 传输层失败不是「还在等」：直接报，别让用户对着转圈等 5 分钟
+
       throw new Error(`轮询登录状态失败：${err?.message ?? err}`)
     }
     const text = await res.text()
@@ -100,7 +73,6 @@ export async function waitForLogin(flow) {
   }
 }
 
-/** 登录账号信息（oauth.go:322-408）：登录刚完成时 account 端点会 401 一小会儿，重试。 */
 async function fetchAccount(base, flow, accessToken) {
   const headers = { ...loginHeaders(flow.region), authorization: `Bearer ${accessToken}` }
   let lastErr = null
@@ -127,7 +99,7 @@ async function fetchAccount(base, flow, accessToken) {
     if (parsed.uid) return parsed
     lastErr = new Error("account 响应里没有 uid")
   }
-  // 身份兜底：access token 的 claims（oauth.go:232-238）
+
   const uid = uidFromToken(accessToken)
   if (!uid) {
     throw new Error(
@@ -137,7 +109,6 @@ async function fetchAccount(base, flow, accessToken) {
   return { uid, enterpriseId: "", nickname: "" }
 }
 
-/** 容忍扁平 / {user|account|info|profile} 嵌套两种形状（oauth.go:365-408）。 */
 function readAccount(data) {
   const empty = { uid: "", enterpriseId: "", nickname: "" }
   if (!data || typeof data !== "object") return empty
@@ -162,11 +133,6 @@ function readAccountFields(m) {
   }
 }
 
-/**
- * 登录成功后交给 magpie 的账号对象。
- * `accountId` 是**卡片上的名字**（昵称/邮箱），`uid` 是内部身份 —— 拿不到名字就留空，不编。
- * @param {any} got
- */
 export function authOf(got) {
   const tokens = got.tokens ?? {}
   const expiresIn = Number(tokens.expiresIn ?? tokens.expires_in ?? 0)
@@ -218,22 +184,15 @@ function pause(ms, signal) {
   })
 }
 
-/**
- * 一个登录按钮：realm + 平台组合。
- *
- * `authorize()` 不等网络：auth/state 丢后台，先把用户带到本机落地页
- * （`/start`），落地页再 302 到服务端发的 authUrl。用户看到的仍是
- * 「点一下 → 厂商登录页」，但插件侧 authorize 是立即返回的（HOOKS 陷阱 1）。
- */
 function methodFor({ region, platform, label, instructions }) {
   return {
     type: "oauth",
     label,
     async authorize() {
-      // 后台跑；失败在落地页/回调里各自报错
+
       const flowPromise = startLogin({ region, platform, timeoutMs: 20_000 })
       flowPromise.catch(() => {})
-      /** @type {any} */
+
       let landing
       landing = await openRedirector(async () => (await flowPromise).authUrl)
       return {
@@ -249,10 +208,6 @@ function methodFor({ region, platform, label, instructions }) {
   }
 }
 
-/**
- * 本地落地页：`GET /start` → 302 到 next()。只为「authorize 不等网络」存在。
- * @param {() => Promise<string>} next
- */
 export async function openRedirector(next) {
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1")
@@ -295,7 +250,7 @@ function closeSoon(server) {
     try {
       server.close()
     } catch {
-      /* 已经关了 */
+
     }
   }, 200).unref?.()
 }
@@ -308,12 +263,6 @@ function htmlEscape(s) {
     .replace(/"/g, "&quot;")
 }
 
-/**
- * `auth.methods`：三种登录按钮。
- *
- * 源的 login_region / login_platform 是两个配置项，而 magpie 的登录方式是按钮，
- * 所以拆成三个方法而不是做一个下拉框。
- */
 export function methods() {
   return [
     methodFor({

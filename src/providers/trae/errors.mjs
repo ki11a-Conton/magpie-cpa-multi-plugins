@@ -1,14 +1,3 @@
-// Trae 的错误分流。
-//
-// 上游有三层失败面，分错一层就打死账号：
-//   ① HTTP 状态（Classify）：401 会话失效 / 429 软限流 / 5xx 服务端
-//   ② 业务码（JSON 或流内 frame）：1005、4008 = 套餐/配额耗尽；4001 = 模型在该
-//      function 通道不可用（**请求级**，换账号也一样）；4023 = 未知模型字段
-//   ③ 文案：输入过大（上下文超窗）是请求级问题，绝不该冷却账号
-//
-// 依据：upstream/client.go:101-190（Classify / MsgIndicatesInputTooLarge）、
-//       upstream/solosse.go:59-106（流内业务码语义）。
-
 import { jsonResponse, modelError, upstreamError } from "../../core/errors.mjs"
 import { truncate } from "./util.mjs"
 
@@ -27,13 +16,11 @@ const INPUT_TOO_LARGE = [
   "超出模型上限",
 ]
 
-/** 文案像不像「输入太大」。 */
 export function isInputTooLarge(text) {
   const low = String(text ?? "").toLowerCase()
   return INPUT_TOO_LARGE.some((m) => low.includes(m))
 }
 
-/** 从 body 里取业务码（兼容裸 JSON 与 `"code":N` 子串）。 */
 export function businessCode(text) {
   const s = String(text ?? "")
   try {
@@ -41,26 +28,20 @@ export function businessCode(text) {
     const n = Number(json?.code ?? json?.error?.code ?? 0)
     if (Number.isFinite(n) && n !== 0) return n
   } catch {
-    /* 非 JSON */
+
   }
   const m = s.match(/"code"\s*:\s*"?(-?\d+)"?/)
   return m ? Number(m[1]) : 0
 }
 
-/** 套餐/配额耗尽码（upstream/solosse.go:65）。 */
 export function isPlanLimitCode(code) {
   return code === 1005 || code === 4008
 }
 
-/** 模型在当前通道不可用（upstream/solosse.go:73）。 */
 export function isModelMismatchCode(code) {
   return code === 4001
 }
 
-/**
- * 流内业务错误 → 响应。
- * @param {{ code: number, message: string }} err
- */
 export function frameResponse(err) {
   const code = Number(err?.code ?? 0)
   const message = String(err?.message ?? "上游流内错误")
@@ -101,9 +82,7 @@ export function frameResponse(err) {
   if (code === 4023) {
     return modelError(404, "model_unknown", `上游不认识这个模型字段（code 4023）。原始：${detail}`)
   }
-  // 社区 trae 0.2.76 的错误表：4011 是 Trae 的限流（不是账号失效），统一 429。
-  // 2026-12-18 补充：4011 最常见的成因是 device 形状不对（旧 16/32 vs 客户端 15/64），
-  // loader 会先用派生 15/64 设备重试一次；能走到这里的都是「重试后仍被拒」。
+
   if (code === 4011) {
     return jsonResponse(
       {
@@ -142,12 +121,6 @@ export function frameResponse(err) {
   )
 }
 
-/**
- * HTTP 层失败 → 响应。
- * @param {number} status
- * @param {string} text
- * @param {{ model?: string, upstreamStatus?: number }} [ctx]
- */
 export function responseForUpstream(status, text, ctx = {}) {
   const n = Number(status) || 0
   const detail = truncate(text, 240)
@@ -221,7 +194,7 @@ export function responseForUpstream(status, text, ctx = {}) {
       429,
     )
   }
-  // v0.12.86：444 是 volc-dcdn 的边缘拒绝，逐请求瞬时；不是账号问题。
+
   if (n === 444) {
     return jsonResponse(
       {
