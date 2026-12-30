@@ -1,4 +1,5 @@
 // trae：请求改写 + SOLO/Intl SSE 转换 + 谱系分流（假 fetch，不出网）。
+// CN/SOLO 聊天自 2026-12-31 起走 /api/agent/v5/generate（密封体），见 v5.mjs。
 
 // 测试不许污染用户机器：模型快照等落盘数据全部进临时目录（并发跑多个测试文件时
 // 也不会互相踩同一个 ~/.cache/magpie 文件）。
@@ -12,12 +13,13 @@ import assert from "node:assert/strict"
 
 import { traePlugin } from "../src/providers/trae/index.mjs"
 import { CN } from "../src/providers/trae/context.mjs"
+import { unsealV5, V5_PATH, V5_CLIENT } from "../src/providers/trae/v5.mjs"
 
 const CN_AUTH = {
   access: "AT1",
   refresh: "RT1",
   expires: Date.now() + 3600_000,
-  metadata: { uid: "u-1", variant: "cn", domain: "trae.cn", deviceId: "1234567890123456", machineId: "m1" },
+  metadata: { uid: "u-1", variant: "cn", domain: "trae.cn", deviceId: "123456789012345", machineId: "m1" },
 }
 const SOLO_AUTH = { ...CN_AUTH, metadata: { ...CN_AUTH.metadata, variant: "solo" } }
 const INTL_AUTH = {
@@ -41,27 +43,31 @@ function installFetch(handler) {
 
 const sse = (text) => new Response(text, { status: 200, headers: { "content-type": "text/event-stream" } })
 
-const SOLO_SSE = [
-  "event:metadata",
-  'data:{"session_id":"s1"}',
+// 解出一次 v5 请求的明文（测试里校验字段映射与密封）。
+function bodyOf(call) {
+  const h = call.init.headers
+  return JSON.parse(unsealV5(String(call.init.body), h["x-request-pin"], h["x-requested-at"]))
+}
+
+// v5 线上事件（由 2026-12-31 实测抓流整理）→ 经 v5ToSolo 回写成 v3 SOLO 事件。
+const V5_SSE = [
+  "event:context_config",
+  'data:{"context_id":"ctx_1","agent":{"function":"solo_work_lite"}}',
   "",
-  "event:timing_cost",
-  'data:{"ttft":120}',
+  "event:reasoning_delta",
+  'data:{"delta":"先想一下"}',
   "",
-  "event:output",
-  'data:{"response":"你好"}',
+  "event:output_text_delta",
+  'data:{"delta":"你好"}',
   "",
-  "event:output",
-  'data:{"reasoning_content":"先想一下"}',
-  "",
-  "event:output",
-  'data:{"tool_calls":[{"id":"c1","function_call":{"name":"read","arguments":"{\\"p\\":1}","namespace":"x","partial_arguments":true}}]}',
+  "event:tool_call_delta",
+  'data:{"tool_call_id":"c1","tool_name":"read","arguments_delta":"{\\"p\\":1}"}',
   "",
   "event:token_usage",
   'data:{"prompt_tokens":21,"completion_tokens":142,"total_tokens":163,"reasoning_tokens":135}',
   "",
-  "event:done",
-  'data:{"finish_reason":"stop"}',
+  "event:request_completion",
+  'data:{"status":"completed","finish_reason":"stop"}',
   "",
 ].join("\n")
 
@@ -73,8 +79,8 @@ async function loaderFor(auth) {
 
 const chatUrl = (loader) => `${loader.baseURL}/chat/completions`
 
-test("trae: CN 请求打到 llm_utils_chat，头是 IDE SOLO 那一套", async () => {
-  const fake = installFetch(() => sse(SOLO_SSE))
+test("trae: CN 请求打到 v5/generate，头是 v5 客户端那一套（带密封头）", async () => {
+  const fake = installFetch(() => sse(V5_SSE))
   try {
     const { loader } = await loaderFor(CN_AUTH)
     await loader.fetch(chatUrl(loader), {
@@ -82,25 +88,26 @@ test("trae: CN 请求打到 llm_utils_chat，头是 IDE SOLO 那一套", async (
       body: JSON.stringify({ model: "glm-5.2", stream: true, messages: [{ role: "user", content: "hi" }] }),
     })
     const call = fake.calls[0]
-    assert.equal(call.url, "https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat")
+    assert.equal(call.url, `${CN.agentHost}${V5_PATH}`)
+    assert.equal(call.url, "https://trae-api-cn.mchost.guru/api/agent/v5/generate")
     const h = call.init.headers
     assert.equal(h.authorization, "Cloud-IDE-JWT AT1")
-    assert.equal(h["x-cloudide-token"], "AT1")
     assert.equal(h["x-ide-token"], "AT1")
     assert.equal(h["x-app-id"], "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8")
-    assert.equal(h["x-ide-version"], CN.ideVersion)
-    assert.equal(h["x-uid"], "u-1")
-    assert.equal(h["x-device-id"], "1234567890123456")
-    assert.equal(h["request-traffic-type"], "prod")
+    assert.equal(h["x-ide-version"], V5_CLIENT.version)
+    assert.equal(h["x-harness"], "1", "v5 入口检查必带 x-harness")
+    assert.equal(h["x-device-id"], "123456789012345")
+    assert.ok(/^[0-9a-f]{16}$/.test(h["x-request-pin"]), "x-request-pin 是 8 字节 salt 的 hex")
+    assert.ok(/^\d+$/.test(h["x-requested-at"]), "x-requested-at 是 Unix 秒")
     // refresh token 绝不能出现在聊天请求里
-    assert.equal(call.init.headers["x-refresh-token"], undefined)
+    assert.equal(h["x-refresh-token"], undefined)
   } finally {
     fake.restore()
   }
 })
 
-test("trae: body 是白名单 —— function/config_name/stream 必须对，多余字段全丢", async () => {
-  const fake = installFetch(() => sse(SOLO_SSE))
+test("trae: body 是 v5 形状 —— function=solo_work_lite，config_name/模型剥后缀，只留白名单字段", async () => {
+  const fake = installFetch(() => sse(V5_SSE))
   try {
     const { loader } = await loaderFor(CN_AUTH)
     await loader.fetch(chatUrl(loader), {
@@ -112,7 +119,7 @@ test("trae: body 是白名单 —— function/config_name/stream 必须对，多
         response_format: { type: "json_object" },
         user: "u",
         metadata: { a: 1 },
-        reasoning_effort: "auto",
+        reasoning_effort: "high",
         temperature: 0.3,
         developer: "x",
         messages: [
@@ -123,32 +130,24 @@ test("trae: body 是白名单 —— function/config_name/stream 必须对，多
         ],
       }),
     })
-    const sent = JSON.parse(fake.calls[0].init.body)
-    assert.equal(sent.function, "solo_work_lite", "llm_utils_chat 只接受这一个 function")
-    assert.equal(sent.stream, true)
-    assert.equal(sent.config_name, "glm-5.2")
-    assert.equal(sent.model, "glm-5.2")
-    assert.equal(sent.max_tokens, 1_000_000, "客户端没给就补一个大上限（上游默认截 128k）")
-    assert.equal(sent.temperature, 0.3)
-    assert.equal(sent.stream_options, undefined)
-    assert.equal(sent.response_format, undefined)
-    assert.equal(sent.user, undefined)
-    assert.equal(sent.metadata, undefined)
-    assert.equal(sent.reasoning_effort, undefined, "auto 不下发")
-    // developer → system，content 串 → 文本块数组
-    assert.equal(sent.messages[0].role, "system")
-    assert.deepEqual(sent.messages[0].content, [{ type: "text", text: "be brief" }])
-    // assistant 的 tool_calls.function → function_call
-    assert.ok(sent.messages[2].tool_calls[0].function_call)
-    assert.equal(sent.messages[2].tool_calls[0].function, undefined)
-    // 孤儿 tool 结果不会混进来（c0 仍然有效，保留；再测一个真孤儿）
+    const sent = bodyOf(fake.calls[0])
+    assert.equal(sent.run_context.agent.function, "solo_work_lite")
+    assert.equal(sent.run_context.agent.config_name, "glm-5.2")
+    assert.equal(sent.run_context.agent.model_name, "glm-5.2")
+    assert.equal(sent.options.reasoning_effort_level, "high")
+    const text = sent.input.user_message.messages[0].text_content
+    assert.match(text, /be brief/, "developer→system 的内容进入展平后的 prompt 头部")
+    assert.match(text, /用户: hi/)
+    assert.match(text, /助手调用了工具：read\(\{\}\)/, "assistant 的 tool_calls 内联为可读记录")
+    assert.match(text, /工具结果 c0/, "tool 结果内联")
+    assert.doesNotMatch(JSON.stringify(sent), /stream_options|response_format|temperature/, "白名单外字段不下发")
   } finally {
     fake.restore()
   }
 })
 
-test("trae: 工具 schema 的 parameters 必须序列化成字符串，tool_choice 对象归一成函数名", async () => {
-  const fake = installFetch(() => sse(SOLO_SSE))
+test("trae: 工具 schema 进 capabilities.mcp_tools（input_schema 字符串），tool_choice 名称进提示词", async () => {
+  const fake = installFetch(() => sse(V5_SSE))
   try {
     const { loader } = await loaderFor(CN_AUTH)
     await loader.fetch(chatUrl(loader), {
@@ -160,33 +159,37 @@ test("trae: 工具 schema 的 parameters 必须序列化成字符串，tool_choi
         tool_choice: { type: "function", function: { name: "read" } },
       }),
     })
-    const sent = JSON.parse(fake.calls[0].init.body)
-    assert.equal(typeof sent.tools[0].function.parameters, "string", "上游把 parameters 声明成 string")
-    assert.deepEqual(JSON.parse(sent.tools[0].function.parameters), { type: "object", properties: { p: { type: "string" } } })
-    assert.equal(sent.tool_choice, "read")
+    const sent = bodyOf(fake.calls[0])
+    const caps = sent.run_context.capabilities
+    assert.deepEqual(caps.available_tool_list, ["read"], "solo_work_lite 原生暴露声明工具（实测 allowed_tool_names 非空）")
+    assert.deepEqual(caps.mcp_tool_names.client, ["read"])
+    const schema = caps.mcp_tools[0].tools[0].input_schema
+    assert.equal(typeof schema, "string", "v5 的 input_schema 是 JSON 字符串")
+    assert.deepEqual(JSON.parse(schema), { type: "object", properties: { p: { type: "string" } } })
+    assert.match(sent.input.user_message.messages[0].text_content, /本轮必须调用工具：read/)
   } finally {
     fake.restore()
   }
 })
 
-test("trae: 模型名里的 -solo 后缀发上游前剥掉（带后缀必流内 4001）", async () => {
-  const fake = installFetch(() => sse(SOLO_SSE))
+test("trae: 模型名里的 -solo 后缀发上游前剥掉", async () => {
+  const fake = installFetch(() => sse(V5_SSE))
   try {
     const { loader } = await loaderFor(SOLO_AUTH)
     await loader.fetch(chatUrl(loader), {
       method: "POST",
       body: JSON.stringify({ model: "kimi-k3-solo", messages: [{ role: "user", content: "hi" }] }),
     })
-    const sent = JSON.parse(fake.calls[0].init.body)
-    assert.equal(sent.config_name, "kimi-k3")
-    assert.equal(sent.model, "kimi-k3")
+    const sent = bodyOf(fake.calls[0])
+    assert.equal(sent.run_context.agent.config_name, "kimi-k3")
+    assert.equal(sent.run_context.agent.model_name, "kimi-k3")
   } finally {
     fake.restore()
   }
 })
 
-test("trae: SOLO SSE → OpenAI SSE（正文/思考/工具调用/usage/finish 全部到位）", async () => {
-  const fake = installFetch(() => sse(SOLO_SSE))
+test("trae: v5 SSE → OpenAI SSE（正文/思考/工具调用/usage/finish 全部到位）", async () => {
+  const fake = installFetch(() => sse(V5_SSE))
   try {
     const { loader } = await loaderFor(CN_AUTH)
     const res = await loader.fetch(chatUrl(loader), {
@@ -199,19 +202,18 @@ test("trae: SOLO SSE → OpenAI SSE（正文/思考/工具调用/usage/finish �
     assert.match(text, /"content":"你好"/)
     assert.match(text, /"reasoning_content":"先想一下"/)
     assert.match(text, /"name":"read"/)
-    assert.doesNotMatch(text, /namespace|partial_arguments/, "上游私货不能透给客户端")
     assert.match(text, /"prompt_tokens":21/)
     assert.match(text, /"reasoning_tokens":135/)
-    assert.match(text, /"finish_reason":"stop"/)
+    assert.match(text, /"finish_reason":"tool_calls"/, "有工具调用时 finish=tool_calls")
     assert.match(text, /data: \[DONE\]/)
-    assert.doesNotMatch(text, /event: ?metadata/, "SOLO 的事件名不能出现在 OpenAI 流里")
+    assert.doesNotMatch(text, /event: ?(metadata|context_config|output_text_delta)/, "v5 事件名不能出现在 OpenAI 流里")
   } finally {
     fake.restore()
   }
 })
 
 test("trae: 非流式请求聚合成 chat.completion（含 reasoning 与 tool_calls）", async () => {
-  const fake = installFetch(() => sse(SOLO_SSE))
+  const fake = installFetch(() => sse(V5_SSE))
   try {
     const { loader } = await loaderFor(CN_AUTH)
     const res = await loader.fetch(chatUrl(loader), {
@@ -225,7 +227,7 @@ test("trae: 非流式请求聚合成 chat.completion（含 reasoning 与 tool_ca
     assert.equal(body.choices[0].message.tool_calls[0].function.name, "read")
     assert.deepEqual(JSON.parse(body.choices[0].message.tool_calls[0].function.arguments), { p: 1 })
     assert.equal(body.usage.prompt_tokens, 21)
-    assert.equal(body.choices[0].finish_reason, "stop")
+    assert.equal(body.choices[0].finish_reason, "tool_calls")
   } finally {
     fake.restore()
   }

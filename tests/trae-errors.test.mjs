@@ -121,9 +121,9 @@ test("trae: 流内 1005 / 4008（套餐额度）→ 402", async () => {
   }
 })
 
-test("trae: 上游 200 但没有正文 → 400 empty_stream", async () => {
+test("trae: 上游 200 但没有正文 → 400 empty_stream（v5 回合干净结束）", async () => {
   const fake = installFetch(
-    () => new Response('event:metadata\ndata:{"session_id":"s"}\n\nevent:done\ndata:{"finish_reason":"stop"}\n\n', {
+    () => new Response('event:metadata\ndata:{"session_id":"s"}\n\nevent:request_completion\ndata:{"status":"completed","finish_reason":"stop"}\n\n', {
       status: 200,
       headers: { "content-type": "text/event-stream" },
     }),
@@ -132,6 +132,22 @@ test("trae: 上游 200 但没有正文 → 400 empty_stream", async () => {
     const res = await chat(CN_AUTH, { model: "glm-5.2", stream: true, messages: [{ role: "user", content: "hi" }] })
     assert.equal(res.status, 400)
     assert.equal((await res.json()).error.code, "empty_stream")
+  } finally {
+    fake.restore()
+  }
+})
+
+test("trae: v5 流在回合结束前断开 → stream_error（不静默成空回答）", async () => {
+  const fake = installFetch(
+    () => new Response('event:output_text_delta\ndata:{"delta":"半句"}\n\n', {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    }),
+  )
+  try {
+    const res = await chat(CN_AUTH, { model: "glm-5.2", stream: true, messages: [{ role: "user", content: "hi" }] })
+    const text = await res.text()
+    assert.match(text, /回合结束前断开|stream_error/)
   } finally {
     fake.restore()
   }

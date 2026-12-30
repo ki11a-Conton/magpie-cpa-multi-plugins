@@ -1,3 +1,34 @@
+# Release v0.6.23
+
+**magpie-cpa-multi-plugins** — 把 cpa-multi-plugins（CLIProxyAPI 的 Go 插件集合）移植成 magpie 供应商插件。一个包、五个供应商、五张卡。
+
+## v0.6.23 变更
+
+**Trae CN/SOLO 聊天迁移到 v5/generate**（2026-12-31，原地替换传输层）：
+
+- 2026-12-26 起 Trae CN 对非自家 App 的 `llm_utils_chat` 统一回 `403 4011 access_rejected
+  [U002]`（本机 pno SOLO + 同人 CN token 2026-12-31 复测，六项功能全 429；模型目录
+  `get_detail_param` 同 token 仍 200）。CN/SOLO 聊天改走 `POST /api/agent/v5/generate`。
+- 新 `src/providers/trae/v5.mjs`：AES-256-GCM 密封体（salt/`x-request-pin`、nonce、
+  `x-requested-at` AAD）、v5 头集（含必带的 `x-harness:1`、版本 3.4.44/20261222）、
+  请求体字段映射（messages 展平 + tools → capabilities + reasoning_effort → level）、
+  流事件转换（v5 事件 → 既有 v3 SOLO 事件，`solosse`/`errors`/`response-cache`/`loader`
+  的窥错与 4011 修复全部原样复用）、abort → `/api/agent/v5/stop`、120 s 停滞 `V5_STALL`。
+- `function` 用 `solo_work_lite`（与原 v3 路径同值）：v5 上它**原生暴露声明工具**
+  （`metadata.allowed_tool_names` 非空、`tool_call_delta.tool_name` 就是客户端工具名）；
+  `chat_v3` 只支持纯文本（模型只能写 DSML 文本）。
+- `errors.mjs`：`responseForUpstream` 增加 `code 4023` → 404 `model_unknown`（v5 未知模型）。
+- Intl 谱系未动（`isIntlModel` 分流、chat_sessions 路径、`auto` 行为原样）。
+- 已知取舍：v5 请求体没有 v3 那些采样字段（temperature/top_p/max_tokens/stop/...），
+  这些参数不再下发；`tool_choice` 只能靠提示词尽力而为；跨轮上下文仍由客户端整段重发。
+- 单测：新增 `tests/trae-v5.test.mjs`（21 条）；既有 trae 测试按 v5 线格式更新。
+  全量 462 pass / 0 fail；`check.mjs`/`verify.mjs` 绿。
+- 真实请求（SOLO + CN 两个账号，经插件 loader）：文本 nonce 回显、非流式、reasoning
+  （17×23→391）、多轮（紫色香蕉）、工具调用 + 工具结果回传（晴 3°C）、流式 usage、
+  取消、未知模型/空提示错误、Intl 200——全部通过。
+
+---
+
 # Release v0.6.22
 
 **实测抓包 ground truth：对齐官方 5.14.2 `/v3/config` 头族与 CN 目录探测 UA**（2026-12-31）

@@ -88,14 +88,17 @@ test("trae cache: TRAE_CACHE=1 时相同请求回放（不打上游），并改�
   process.env.TRAE_CACHE = "1"
   resetResponseCache()
   const sseBody = [
-    "event:output",
-    'data:{"response":"hello"}',
+    "event:context_config",
+    'data:{"context_id":"ctx-c"}',
+    "",
+    "event:output_text_delta",
+    'data:{"delta":"hello"}',
     "",
     "event:token_usage",
     'data:{"prompt_tokens":21,"completion_tokens":5,"total_tokens":26}',
     "",
-    "event:done",
-    'data:{"finish_reason":"stop"}',
+    "event:request_completion",
+    'data:{"status":"completed","finish_reason":"stop"}',
     "",
   ].join("\n")
   let calls = 0

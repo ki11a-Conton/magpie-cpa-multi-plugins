@@ -11,3 +11,5 @@ node_modules/
 
 # 上游只读快照：不参与打包与 lint，但保留在工作区里当事实来源
 upstream/
+# 本地证据/临时产物
+.tmp/
