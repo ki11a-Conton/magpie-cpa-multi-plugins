@@ -212,3 +212,14 @@ node scripts/check.mjs
   - 结论：这两个号不要再拿去验证；重新登录状态不持久。
 - 官方主进程 token 对照未做成：从本 shell 直起 `WorkBuddy-app.exe` 秒退；走外层 `WorkBuddy.exe` 被 launcher 记 `nonzero-death` / `forwarded` 并弹过「WorkBuddy 修复」（已关闭，未改其安装）。
 - 结论：0.6.20（WorkBuddy-app.exe 官方 worker token）在未污染账号上连续 4 发 200 未触发吊销，明显优于 0.6.18；仍建议小流量、分账号观察。
+
+
+---
+
+## 2026-12-31 0.6.21：worker 环境洗白 + 加载即预取
+
+- 实验：最小环境变量集（35 键：SYSTEMROOT/PATH/TEMP/APPDATA/LOCALAPPDATA/ProgramFiles/ComSpec/PATHEXT/… + 代理）下 `WorkBuddy-app.exe` worker 仍 181–202ms 出 1362B token（两次都 ok）。
+- `turing.mjs`：`runDeviceTokenWorker` 的 env 由 `{...process.env, …}` 改为 `workerEnv(config)` 白名单（`WORKER_ENV_KEEP` + `ELECTRON_RUN_AS_NODE=1` + `CODEBUDDY_TURING_WORKER=1` + `CODEBUDDY_TURING_WORKER_CONFIG`），不再把 `CPA_*`/`DSH_*`/magpie 私有变量带进 Electron（SDK 导入表有 `GetEnvironmentStringsW`，环境也是指纹面）。
+- `workbuddyPlugin()` 构造时即 `prefetchTuringDeviceToken()`（magpie 加载插件 ≈ 官方 desktop 的 `post-ready.prefetch-turing-device-token`）：首个请求前 token 已就绪，之后按 5 分钟后台刷新。
+- magpie-bun 实测：洗白 env 后首调 207ms 拿到 1366B token（env 变了长度 1362→1366，环境确实影响 payload）。
+- 校验：`workbuddy-turing` 9 → 10 条（新增 workerEnv 洗白断言），全量 **448/448/0**。

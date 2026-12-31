@@ -7,8 +7,10 @@ import { modelsHook } from "./models.mjs"
 import { refreshHook } from "./refresh.mjs"
 import { usageHook } from "./usage.mjs"
 import { checkinHook } from "./checkin.mjs"
+import { prefetchTuringDeviceToken } from "./turing.mjs"
 
 export function workbuddyPlugin() {
+  prefetchTuringDeviceToken()
   return definePlugin({
     id: PROVIDER,
     name: PROVIDER_NAME,

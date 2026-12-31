@@ -26,6 +26,48 @@ const WORKER_CONFIG_ENV = "CODEBUDDY_TURING_WORKER_CONFIG"
 const WORKER_RESULT_PREFIX = "__TURING_RESULT__"
 const WORKER_BUDGET_MS = 125_000
 const WORKER_RESULT_MAX_CHARS = 65536
+const WORKER_ENV_KEEP = [
+  "SYSTEMROOT",
+  "SystemRoot",
+  "windir",
+  "WINDIR",
+  "PATH",
+  "Path",
+  "TEMP",
+  "TMP",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "ProgramData",
+  "PROGRAMDATA",
+  "ProgramFiles",
+  "PROGRAMFILES",
+  "ProgramFiles(x86)",
+  "PROGRAMFILES(X86)",
+  "CommonProgramFiles",
+  "CommonProgramFiles(x86)",
+  "SystemDrive",
+  "ComSpec",
+  "COMSPEC",
+  "PATHEXT",
+  "NUMBER_OF_PROCESSORS",
+  "PROCESSOR_ARCHITECTURE",
+  "OS",
+  "USERNAME",
+  "COMPUTERNAME",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "PUBLIC",
+  "SESSIONNAME",
+  "HTTPS_PROXY",
+  "HTTP_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "https_proxy",
+  "http_proxy",
+  "all_proxy",
+  "no_proxy",
+]
 
 let testTokenSource = null
 
@@ -281,6 +323,17 @@ export function parseWorkerResult(line) {
   return null
 }
 
+export function workerEnv(config) {
+  const env = {}
+  for (const k of WORKER_ENV_KEEP) {
+    if (process.env[k] !== undefined) env[k] = process.env[k]
+  }
+  env.ELECTRON_RUN_AS_NODE = "1"
+  env[WORKER_ENV] = "1"
+  env[WORKER_CONFIG_ENV] = config
+  return env
+}
+
 function runDeviceTokenWorker(worker, requestTimeoutMs) {
   const budgetMs = Math.max(WORKER_BUDGET_MS, requestTimeoutMs + 30_000)
   const config = JSON.stringify({
@@ -296,7 +349,7 @@ function runDeviceTokenWorker(worker, requestTimeoutMs) {
     let child
     try {
       child = spawn(worker.exe, [worker.worker], {
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", [WORKER_ENV]: "1", [WORKER_CONFIG_ENV]: config },
+        env: workerEnv(config),
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       })
@@ -521,6 +574,7 @@ export const _internals = {
   },
   buildDeviceRiskHeaders,
   parseWorkerResult,
+  workerEnv,
   workerInfo() {
     return state.worker ? { exe: state.worker.exe, worker: state.worker.worker, addon: state.worker.addon } : null
   },

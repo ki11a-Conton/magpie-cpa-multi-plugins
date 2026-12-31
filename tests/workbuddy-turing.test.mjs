@@ -137,6 +137,27 @@ test("workbuddy turing: parseWorkerResult 解析官方 __TURING_RESULT__ 协议"
   assert.equal(p(""), null)
 })
 
+test("workbuddy turing: worker 环境洗白（丢 CPA_*/DSH_* 宿主变量，只留系统必需项 + worker 协议变量）", () => {
+  const prevMark = process.env.CPA_MULTI_TEST_MARK
+  const prevDsh = process.env.DSH_HOME
+  process.env.CPA_MULTI_TEST_MARK = "1"
+  process.env.DSH_HOME = "C:/somewhere"
+  try {
+    const env = _internals.workerEnv('{"addonPath":"x"}')
+    assert.equal(env.ELECTRON_RUN_AS_NODE, "1")
+    assert.equal(env.CODEBUDDY_TURING_WORKER, "1")
+    assert.equal(env.CODEBUDDY_TURING_WORKER_CONFIG, '{"addonPath":"x"}')
+    assert.equal(env.CPA_MULTI_TEST_MARK, undefined, "不带插件宿主私有变量")
+    assert.equal(env.DSH_HOME, undefined, "不带 DSH_* 宿主变量")
+    assert.equal(env.CPA_MULTI_TURING, undefined)
+  } finally {
+    if (prevMark === undefined) delete process.env.CPA_MULTI_TEST_MARK
+    else process.env.CPA_MULTI_TEST_MARK = prevMark
+    if (prevDsh === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevDsh
+  }
+})
+
 test("workbuddy turing: 测试环境默认不触发真实 SDK（token 为空、无 error 头）", async () => {
   _internals.reset()
   assert.equal(await turingDeviceToken(), "")

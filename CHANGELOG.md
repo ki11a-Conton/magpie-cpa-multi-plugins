@@ -1,3 +1,13 @@
+# Release v0.6.21
+
+**WorkBuddy worker 环境洗白 + 加载即预取 token**（2026-12-31）
+
+- `turing.mjs`：`runDeviceTokenWorker` 的 env 改为白名单 `workerEnv(config)`（系统必需项 + 代理 + `ELECTRON_RUN_AS_NODE=1`/`CODEBUDDY_TURING_WORKER=1`/`CODEBUDDY_TURING_WORKER_CONFIG`），不再把 `CPA_*`/`DSH_*` 等宿主私有变量带进 Electron（SDK 会读 `GetEnvironmentStringsW`）。最小 env 下 worker 仍 181–202ms 出 token。
+- `workbuddyPlugin()` 构造时即 `prefetchTuringDeviceToken()`（对齐官方 desktop 的 `post-ready.prefetch-turing-device-token`）：插件加载就预热，首个请求前 token 就绪；之后 5 分钟后台刷新。
+- magpie-bun 实测洗白 env 后首调 207ms 拿到 1366B `v3:` token；`workbuddy-turing` 9 → 10 条，全量 **448 / 448 / 0**。未发任何聊天请求。
+
+---
+
 # Release v0.6.20
 
 **WorkBuddy Turing token 改由 WorkBuddy-app.exe 官方 worker 生成**（2026-12-31）
