@@ -26,7 +26,9 @@ import {
   v5Host,
   buildV5Body,
   flattenTranscript,
+  messageText,
   reasoningLevelOf,
+  V5UnsupportedContentError,
   v5RoundEvents,
   v5Turn,
   v5ToSolo,
@@ -133,13 +135,99 @@ test("v5 body: function=solo_work_lite、模型进 model_name/config_name、effo
   assert.match(b.turn.conversation_id, /^[0-9a-f]{32}$/)
   assert.match(b.turn.agent_run_id, /^arun_[0-9a-f]{20}$/)
   assert.deepEqual(b.run_context.capabilities.available_tool_list, [])
-  // effort 映射表
+  // effort 映射表（完整边界见下一个测试）
   assert.equal(reasoningLevelOf("low"), "light")
   assert.equal(reasoningLevelOf("minimal"), "light")
   assert.equal(reasoningLevelOf("high"), "high")
   assert.equal(reasoningLevelOf("max"), "extra_high")
-  assert.equal(reasoningLevelOf("auto"), "high", "未知/空值落到默认 high")
-  assert.equal(reasoningLevelOf(undefined), "high")
+  assert.equal(reasoningLevelOf("auto"), null, "auto 不发 reasoning_effort_level")
+  assert.equal(reasoningLevelOf(undefined), null, "未指定时不强塞 high")
+})
+
+test("v5 effort: 未指定/auto/none/off/default 与未知值都不下发；v3 映射值照旧", () => {
+  // v3 payload 语义：空 / auto / none / off 不发送 reasoning_effort；v5 沿用。
+  for (const v of [undefined, null, "", "   ", "auto", "AUTO", "none", "off", "default", "turbo"]) {
+    assert.equal(reasoningLevelOf(v), null, `effort=${JSON.stringify(v)} 应不下发`)
+  }
+  // 合法档位映射到 v5 的 light/high/extra_high
+  assert.equal(reasoningLevelOf("minimal"), "light")
+  assert.equal(reasoningLevelOf("low"), "light")
+  assert.equal(reasoningLevelOf("light"), "light")
+  assert.equal(reasoningLevelOf("medium"), "high")
+  assert.equal(reasoningLevelOf("high"), "high")
+  assert.equal(reasoningLevelOf("xhigh"), "extra_high")
+  assert.equal(reasoningLevelOf("max"), "extra_high")
+  assert.equal(reasoningLevelOf("extra_high"), "extra_high")
+  assert.equal(reasoningLevelOf("extra-high"), "extra_high")
+  assert.equal(reasoningLevelOf(" HIGH "), "high")
+  // buildV5Body：未指定/auto/none/off 不产生 options.reasoning_effort_level
+  for (const effort of [undefined, "", "auto", "none", "off"]) {
+    const b = buildV5Body({ model: "m", messages: [{ role: "user", content: "hi" }], tools: [], effort })
+    assert.equal(b.options, undefined, `effort=${JSON.stringify(effort)} 时不应带 options`)
+  }
+  const b = buildV5Body({ model: "m", messages: [{ role: "user", content: "hi" }], tools: [], effort: "max" })
+  assert.deepEqual(b.options, { reasoning_effort_level: "extra_high" })
+})
+
+test("v5 content: 图片/音频/文件等 multimodal part 明确拒绝（不静默丢弃）", () => {
+  const img = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }
+  const audio = { type: "input_audio", input_audio: { data: "AAAA", format: "wav" } }
+  const file = { type: "file", file: { filename: "a.pdf", file_data: "data:application/pdf;base64,AAAA" } }
+  assert.throws(
+    () => messageText([{ type: "text", text: "看图" }, img]),
+    (err) => err instanceof V5UnsupportedContentError && err.code === "unsupported_content" && err.kinds.includes("image_url"),
+    "image_url 必须显式报错",
+  )
+  assert.throws(
+    () => messageText([audio]),
+    (err) => err instanceof V5UnsupportedContentError && err.kinds.includes("input_audio"),
+    "input_audio 必须显式报错",
+  )
+  assert.throws(
+    () => messageText([file]),
+    (err) => err instanceof V5UnsupportedContentError && err.kinds.includes("file"),
+    "file 必须显式报错",
+  )
+  assert.throws(
+    () => messageText([{ type: "mystery", foo: 1 }]),
+    (err) => err instanceof V5UnsupportedContentError && err.kinds.includes("mystery"),
+    "未知 part 类型必须显式报错",
+  )
+  // 纯文本 part 行为不变（仍按换行拼接，空串忽略）
+  assert.equal(messageText([{ type: "text", text: "a" }, { type: "text", text: "" }, { type: "text", text: "b" }]), "a\nb")
+  // flattenTranscript / buildV5Body 同样拒绝，而不是把图片吞掉后照常发文本
+  assert.throws(
+    () => flattenTranscript([{ role: "user", content: [{ type: "text", text: "hi" }, img] }]),
+    (err) => err instanceof V5UnsupportedContentError,
+  )
+  assert.throws(
+    () => buildV5Body({ model: "m", messages: [{ role: "user", content: [{ type: "text", text: "hi" }, img] }], tools: [] }),
+    (err) => err instanceof V5UnsupportedContentError && err.code === "unsupported_content",
+  )
+  // 仅图片、没有文本的请求也不能退化成 empty_prompt
+  assert.throws(
+    () => buildV5Body({ model: "m", messages: [{ role: "user", content: [img] }], tools: [] }),
+    (err) => err instanceof V5UnsupportedContentError && err.kinds.includes("image_url"),
+  )
+})
+
+test("v5Send: multimodal content → 400 unsupported_content（零出网，x-cpa-local）", async () => {
+  const fake = installFetch(() => { throw new Error("should not be called") })
+  try {
+    const res = await v5Send(AUTH, {
+      json: { messages: [{ role: "user", content: [{ type: "text", text: "看图" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }] },
+      model: "glm-5.2",
+      device: DEVICE,
+    })
+    assert.equal(res.status, 400)
+    assert.equal(res.headers.get("x-cpa-local"), "1")
+    const body = await res.json()
+    assert.equal(body.error.code, "unsupported_content")
+    assert.match(body.error.message, /image_url/)
+    assert.equal(fake.calls.length, 0, "拒绝必须发生在出网之前")
+  } finally {
+    fake.restore()
+  }
 })
 
 test("v5 body: 空对话/全空白返回 null（v5Send 会给 400 empty_prompt）", () => {
@@ -380,6 +468,77 @@ test("v5Send: abort 信号中断流 → 调 /api/agent/v5/stop（带 context_id 
     assert.equal(sent.action, "cancel")
     // 关闭流，收尾未决的 read
     try { controllerStart.close() } catch {}
+    await pendingRead
+    try { await reader.cancel() } catch {}
+  } finally {
+    fake.restore()
+  }
+})
+
+test("v5Send: abort 早于 context_config → 继续等 context_config 再调 v5/stop（不遗留服务端任务）", async () => {
+  let controllerStart
+  const hanging = new ReadableStream({
+    start(c) {
+      controllerStart = c
+    },
+  })
+  const ac = new AbortController()
+  const fake = installFetch((call) => {
+    if (call.url.endsWith(V5_STOP_PATH)) return new Response('{"code":0,"message":"success"}', { status: 200 })
+    return new Response(hanging, { status: 200, headers: { "content-type": "text/event-stream" } })
+  })
+  try {
+    const res = await v5Send(AUTH, { json: { messages: [{ role: "user", content: "hi" }] }, model: "glm-5.2", device: DEVICE, signal: ac.signal })
+    const reader = res.body.getReader()
+    const pendingRead = reader.read().catch(() => null)
+    await new Promise((r) => setTimeout(r, 20))
+    ac.abort() // context_config 尚未到达
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(fake.calls.some((c) => c.url.endsWith(V5_STOP_PATH)), false, "还不知道 context_id 时不能乱发 stop")
+    // 服务端随后送来 context_config：必须补发 stop 取消服务端生成
+    controllerStart.enqueue(new TextEncoder().encode(ev("context_config", { context_id: "ctx_late" })))
+    await new Promise((r) => setTimeout(r, 50))
+    const stopCall = fake.calls.find((c) => c.url.endsWith(V5_STOP_PATH))
+    assert.ok(stopCall, "abort 后拿到 context_config 必须补发 v5/stop")
+    const h = stopCall.init.headers
+    const sent = JSON.parse(unsealV5(String(stopCall.init.body), h["x-request-pin"], h["x-requested-at"]))
+    assert.equal(sent.context_id, "ctx_late")
+    assert.equal(sent.action, "cancel")
+    try { controllerStart.close() } catch {}
+    await pendingRead
+    try { await reader.cancel() } catch {}
+  } finally {
+    fake.restore()
+  }
+})
+
+test("v5Send: abort 早于 context_config 且流始终没有 context_id → 不误发 stop，并断开上游", async () => {
+  let controllerStart
+  const hanging = new ReadableStream({
+    start(c) {
+      controllerStart = c
+    },
+  })
+  const ac = new AbortController()
+  let upstreamAborted = false
+  const fake = installFetch((call) => {
+    if (call.url.endsWith(V5_STOP_PATH)) return new Response("{}", { status: 200 })
+    call.init.signal?.addEventListener("abort", () => {
+      upstreamAborted = true
+    })
+    return new Response(hanging, { status: 200, headers: { "content-type": "text/event-stream" } })
+  })
+  try {
+    const res = await v5Send(AUTH, { json: { messages: [{ role: "user", content: "hi" }] }, model: "glm-5.2", device: DEVICE, signal: ac.signal })
+    const reader = res.body.getReader()
+    const pendingRead = reader.read().catch(() => null)
+    await new Promise((r) => setTimeout(r, 20))
+    ac.abort()
+    await new Promise((r) => setTimeout(r, 20))
+    try { controllerStart.close() } catch {}
+    await new Promise((r) => setTimeout(r, 50))
+    assert.equal(fake.calls.some((c) => c.url.endsWith(V5_STOP_PATH)), false, "没有 context_id 不能发 stop")
+    assert.equal(upstreamAborted, true, "流结束后要断开上游请求，不能一直挂着")
     await pendingRead
     try { await reader.cancel() } catch {}
   } finally {

@@ -20,10 +20,27 @@
 - `errors.mjs`：`responseForUpstream` 增加 `code 4023` → 404 `model_unknown`（v5 未知模型）。
 - 插件开关（auth.options，默认开）：`agent_v5` —— 开：CN/SOLO 走 v5 通道；关：走旧 llm_utils_chat 通道。
 - Intl 谱系未动（`isIntlModel` 分流、chat_sessions 路径、`auto` 行为原样）。
+- 审计修复（2026-12-31 续）：
+  - `reasoning_effort`：未指定 / auto / none / off / default / 未知值不再强塞 high，
+    v5 请求省略 `options.reasoning_effort_level`（与 v3 payload 的「这些值不下发」语义一致）；
+    合法档位仍映射 light / high / extra_high。
+  - 多模态 content：图片（image_url/image/input_image）、音频（input_audio）、文件（file）
+    等非文本 part 明确回 400 `unsupported_content`（`x-cpa-local`），不再被 `messageText()`
+    静默吞掉；纯文本 part 行为不变。
+  - response cache：cache key 增加 `channel=v5|legacy`，`agent_v5` 开关切换后 v3/v5 结果
+    不会互相复用。
+  - 采样参数核实（2026-12-31 真机探针）：v5 网关接受但忽略 temperature / top_p /
+    max_tokens / stop / presence_penalty / frequency_penalty / seed / n
+    （`options.max_tokens=8` 仍回 68 completion tokens；`options.stop=["3"]` 仍输出完整
+    1–20），故不下发；旧 v3 通道仍按白名单下发这些字段。
+  - abort 早于 `context_config`：用 tee 旁路监听 context_id，abort 后继续等 `context_config`
+    （最多 5 s，`CPA_TRAE_V5_STOP_WAIT_MS` 可调）再调 `/api/agent/v5/stop`；流里始终没有
+    context_id 时断开上游、不误发 stop。
 - 已知取舍：v5 请求体没有 v3 那些采样字段（temperature/top_p/max_tokens/stop/...），
-  这些参数不再下发；`tool_choice` 只能靠提示词尽力而为；跨轮上下文仍由客户端整段重发。
-- 单测：新增 `tests/trae-v5.test.mjs`（21 条）；既有 trae 测试按 v5 线格式更新。
-  全量 462 pass / 0 fail；`check.mjs`/`verify.mjs` 绿。
+  这些参数不下发（真机探针确认网关忽略它们，见上）；`tool_choice` 只能靠提示词尽力而为；
+  跨轮上下文仍由客户端整段重发。
+- 单测：新增 `tests/trae-v5.test.mjs`（26 条）；既有 trae 测试按 v5 线格式更新。
+  全量 473 pass / 0 fail；`check.mjs`/`verify.mjs` 绿。
 - 真实请求（SOLO + CN 两个账号，经插件 loader）：文本 nonce 回显、非流式、reasoning
   （17×23→391）、多轮（紫色香蕉）、工具调用 + 工具结果回传（晴 3°C）、流式 usage、
   取消、未知模型/空提示错误、Intl 200——全部通过。

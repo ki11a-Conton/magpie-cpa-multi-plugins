@@ -77,7 +77,7 @@ export function loaderHook() {
         const model = prepared.model || requested
         const json = prepared.json ?? parseJson(prepared.body) ?? {}
         const cacheCfg = cacheConfig()
-        const cacheKey = cacheKeyFor(auth, prepared.body, variant, cacheCfg)
+        const cacheKey = cacheKeyFor(auth, prepared.body, variant, cacheCfg, v5Channel ? "v5" : "legacy")
 
         if (cacheKey) {
           const hit = responseCache.lookup(cacheKey, cacheCfg)

@@ -204,5 +204,22 @@ node scripts/check.mjs
 多轮（暗号「紫色香蕉」）✓、工具调用（`get_weather` → finish=tool_calls → 工具结果回传后
 「晴 3°C」）✓、流式 usage（prompt/completion/cache/reasoning 维度）✓、取消（abort）✓、
 未知模型 → 400 `upstream_4023`（现归 404 `model_unknown`）、空提示 → 400；Intl 路径同 loader 200 ✓。
-单测：`tests/trae-v5.test.mjs` 21 条（密封往返/AAD 绑定/头集/字段映射/展平/工具/
-流转换/停滞/abort→stop/空对话）。全量 462 pass / 0 fail；`check.mjs`、`verify.mjs` 绿。
+单测：`tests/trae-v5.test.mjs` 26 条（密封往返/AAD 绑定/头集/字段映射/展平/工具/
+流转换/停滞/abort→stop/空对话/effort 边界/多模态拒绝/abort 早于 context_config）。
+全量 473 pass / 0 fail；`check.mjs`、`verify.mjs` 绿。
+
+审计修复（2026-12-31 续）：
+- `reasoningLevelOf()`：未指定 / auto / none / off / default / 未知值返回 null，`buildV5Body`
+  省略 `options.reasoning_effort_level`（不再一律 high）；合法档位仍映射 light/high/extra_high。
+- `messageText()`/`flattenTranscript()`：图片（image_url/image/input_image）、音频
+  （input_audio）、文件（file）等非文本 part 抛 `V5UnsupportedContentError`，`v5Send`
+  回 400 `unsupported_content`（`x-cpa-local`），零出网、不静默降级。
+- `response-cache.mjs`：cache key 增加 `channel=v5|legacy`，`agent_v5` 开关切换后
+  v3/v5 缓存不互串。
+- 采样参数核实：真机探针确认 v5 网关接受但忽略 temperature/top_p/max_tokens/stop/
+  presence_penalty/frequency_penalty/seed/n（证据：`options.max_tokens=8` 仍回 68
+  completion tokens、`options.stop=["3"]` 仍输出完整 1–20、全字段一起发输出逐字相同）；
+  v5 不下发，旧 v3 通道仍按白名单下发（见 `payload.mjs` 与 `trae-chat.test.mjs`）。
+- abort 早于 `context_config`：`res.body.tee()` 旁路 watcher 只监听 context_config，
+  abort 后继续等到 context_id（最多 5 s）再调 `/api/agent/v5/stop`；流里始终没有
+  context_id 则断开上游且不误发 stop。

@@ -158,6 +158,67 @@ test("trae: body 是 v5 形状 —— function=solo_work_lite，config_name/模�
   }
 })
 
+test("trae: v5 请求里 reasoning_effort 未指定/auto/none/off 不带 options（保持 v3 语义）", async () => {
+  for (const effort of [undefined, "auto", "none", "off"]) {
+    const fake = installFetch(() => sse(V5_SSE))
+    try {
+      const { loader } = await loaderFor(CN_AUTH)
+      const req = { model: "glm-5.2", stream: true, messages: [{ role: "user", content: "hi" }] }
+      if (effort !== undefined) req.reasoning_effort = effort
+      await loader.fetch(chatUrl(loader), { method: "POST", body: JSON.stringify(req) })
+      const sent = bodyOf(fake.calls[0])
+      assert.equal(sent.options, undefined, `effort=${JSON.stringify(effort)} 不应带 options`)
+      assert.equal(sent.options?.reasoning_effort_level, undefined)
+    } finally {
+      fake.restore()
+    }
+  }
+  // 明确档位仍映射：low → light
+  const fake = installFetch(() => sse(V5_SSE))
+  try {
+    const { loader } = await loaderFor(CN_AUTH)
+    await loader.fetch(chatUrl(loader), {
+      method: "POST",
+      body: JSON.stringify({ model: "glm-5.2", stream: true, reasoning_effort: "low", messages: [{ role: "user", content: "hi" }] }),
+    })
+    assert.equal(bodyOf(fake.calls[0]).options.reasoning_effort_level, "light")
+  } finally {
+    fake.restore()
+  }
+})
+
+test("trae: v5 通道收到图片/音频 content → 400 unsupported_content，不静默丢弃、不出网", async () => {
+  const fake = installFetch(() => {
+    throw new Error("should not be called")
+  })
+  try {
+    const { loader } = await loaderFor(CN_AUTH)
+    const res = await loader.fetch(chatUrl(loader), {
+      method: "POST",
+      body: JSON.stringify({
+        model: "glm-5.2",
+        stream: true,
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "看图" },
+              { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+            ],
+          },
+        ],
+      }),
+    })
+    assert.equal(res.status, 400)
+    const body = await res.json()
+    assert.equal(body.error.code, "unsupported_content")
+    assert.match(body.error.message, /image_url/)
+    assert.equal(fake.calls.length, 0, "拒绝发生在出网之前")
+  } finally {
+    fake.restore()
+  }
+})
+
 test("trae: 工具 schema 进 capabilities.mcp_tools（input_schema 字符串），tool_choice 名称进提示词", async () => {
   const fake = installFetch(() => sse(V5_SSE))
   try {
@@ -378,7 +439,20 @@ test("trae: agent_v5 开关关掉 → 走旧 llm_utils_chat 通道（v3 形状 +
     const { loader } = await loaderFor(CN_AUTH, optionInput(false))
     const res = await loader.fetch(chatUrl(loader), {
       method: "POST",
-      body: JSON.stringify({ model: "glm-5.2", stream: true, messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({
+        model: "glm-5.2",
+        stream: true,
+        reasoning_effort: "high",
+        temperature: 0.3,
+        top_p: 0.9,
+        max_tokens: 123,
+        stop: ["END"],
+        presence_penalty: 0.5,
+        frequency_penalty: 0.25,
+        seed: 7,
+        n: 1,
+        messages: [{ role: "user", content: "hi" }],
+      }),
     })
     assert.equal(res.status, 200)
     const call = fake.calls[0]
@@ -387,6 +461,15 @@ test("trae: agent_v5 开关关掉 → 走旧 llm_utils_chat 通道（v3 形状 +
     assert.equal(sent.function, "solo_work_lite")
     assert.equal(sent.config_name, "glm-5.2")
     assert.equal(sent.stream, true)
+    assert.equal(sent.temperature, 0.3, "旧 v3 通道仍下发原有采样字段")
+    assert.equal(sent.top_p, 0.9)
+    assert.equal(sent.max_tokens, 123)
+    assert.deepEqual(sent.stop, ["END"])
+    assert.equal(sent.presence_penalty, 0.5)
+    assert.equal(sent.frequency_penalty, 0.25)
+    assert.equal(sent.seed, 7)
+    assert.equal(sent.n, 1)
+    assert.equal(sent.reasoning_effort, "high")
     assert.equal(call.init.headers["x-cloudide-token"], "AT1")
     const text = await res.text()
     assert.match(text, /"content":"旧通道"/)

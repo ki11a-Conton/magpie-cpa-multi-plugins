@@ -72,13 +72,22 @@ export const V5_FUNCTION = "solo_work_lite"
 const BASE_KEY = Buffer.from("6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955", "hex")
 
 // Reasoning-effort names → v5 options.reasoning_effort_level.
+// The original v3 payload only sent reasoning_effort when it was set and not
+// auto/none/off (payload.mjs); unset/auto/none/off therefore mean "no explicit
+// effort — use the model default". Keep that: return null so buildV5Body
+// omits options.reasoning_effort_level instead of forcing "high". Unknown
+// values are also omitted (same as qoder's normalizeReasoningEffort: an
+// invalid effort is not injected).
 const REASONING_LEVELS = {
-  minimal: "light", low: "light",
-  medium: "high", high: "high", default: "high",
-  xhigh: "extra_high", max: "extra_high", extra_high: "extra_high",
+  minimal: "light", low: "light", light: "light",
+  medium: "high", high: "high",
+  xhigh: "extra_high", max: "extra_high", extra_high: "extra_high", "extra-high": "extra_high",
 }
+const NO_EFFORT = new Set(["", "auto", "none", "off", "default"])
 export function reasoningLevelOf(effort) {
-  return REASONING_LEVELS[String(effort ?? "").trim().toLowerCase()] ?? "high"
+  const key = String(effort ?? "").trim().toLowerCase()
+  if (NO_EFFORT.has(key)) return null
+  return REASONING_LEVELS[key] ?? null
 }
 
 // A stream that sends nothing real for this long is a stuck turn. Override
@@ -184,11 +193,63 @@ export function v5Headers(auth, device, sealed) {
 }
 
 // ── body ────────────────────────────────────────────────────────────────────
-const partText = (p) => (typeof p === "string" ? p : p && typeof p.text === "string" ? p.text : "")
+// v5's flattened user message is text-only in this adapter. OpenAI multimodal
+// content parts (image_url / input_audio / file / …) cannot be forwarded as
+// text: dropping them silently would hide attachments from the model, so they
+// raise V5UnsupportedContentError and v5Send answers an explicit 400 instead.
+export class V5UnsupportedContentError extends Error {
+  constructor(kinds) {
+    const unique = [...new Set(kinds)]
+    super(`Trae v5 通道只支持文本内容，不支持：${unique.join("、")}（不会静默丢弃）。请移除这些内容后重试。`)
+    this.name = "V5UnsupportedContentError"
+    this.code = "unsupported_content"
+    this.kinds = unique
+  }
+}
+
+function classifyPart(part) {
+  if (typeof part === "string") return { text: part }
+  if (part == null) return { text: "" }
+  if (typeof part !== "object") return { text: String(part) }
+  const type = String(part.type ?? "").trim().toLowerCase()
+  if (type === "text" || type === "input_text") {
+    return typeof part.text === "string" ? { text: part.text } : { unsupported: type }
+  }
+  if (type === "refusal" || type === "output_text") {
+    if (typeof part.refusal === "string") return { text: part.refusal }
+    if (typeof part.text === "string") return { text: part.text }
+    return { unsupported: type }
+  }
+  if (type === "image_url" || type === "image" || type === "input_image" || part.image_url || part.image_id) {
+    return { unsupported: type || "image_url" }
+  }
+  if (type === "input_audio" || type === "audio" || part.input_audio || part.audio) {
+    return { unsupported: type || "input_audio" }
+  }
+  if (type === "file" || part.file || part.file_id || part.file_data) {
+    return { unsupported: type || "file" }
+  }
+  if (!type && typeof part.text === "string") return { text: part.text }
+  return { unsupported: type || "unknown" }
+}
+
 export function messageText(content) {
   if (typeof content === "string") return content
-  if (Array.isArray(content)) return content.map(partText).filter(Boolean).join("\n")
-  return content == null ? "" : String(content)
+  if (content == null) return ""
+  if (!Array.isArray(content)) {
+    const one = classifyPart(content)
+    if (one.unsupported) throw new V5UnsupportedContentError([one.unsupported])
+    return one.text
+  }
+  const texts = []
+  const bad = []
+  for (const part of content) {
+    const r = classifyPart(part)
+    if (r.unsupported) bad.push(r.unsupported)
+    else if (r.text) texts.push(r.text)
+  }
+  if (bad.length) throw new V5UnsupportedContentError(bad)
+  return texts.join("\n")
 }
 
 // flattenTranscript turns the prepared OpenAI messages into one prompt with
@@ -249,11 +310,16 @@ export function declaredTools(tools) {
 }
 
 export function buildV5Body({ model, messages, tools, effort, toolChoice }) {
-  const hasText = (Array.isArray(messages) ? messages : []).some(
-    (m) => m && typeof m === "object" && (messageText(m.content).trim() || (Array.isArray(m.tool_calls) && m.tool_calls.length)),
-  )
+  const list = Array.isArray(messages) ? messages : []
+  let hasText = false
+  for (const m of list) {
+    if (!m || typeof m !== "object") continue
+    // messageText throws V5UnsupportedContentError on multimodal parts —
+    // inspect every message so no image/audio/file part is dropped silently.
+    if (messageText(m.content).trim() || (Array.isArray(m.tool_calls) && m.tool_calls.length)) hasText = true
+  }
   if (!hasText) return null
-  const { system, prompt } = flattenTranscript(messages)
+  const { system, prompt } = flattenTranscript(list)
   let whole = system ? `${system}\n\n${prompt}` : prompt
   if (!whole.trim()) return null
 
@@ -266,7 +332,7 @@ export function buildV5Body({ model, messages, tools, effort, toolChoice }) {
   if (choiceRaw === "required") whole += "\n\n【本轮必须调用一个已声明的工具】"
 
   const entries = declaredTools(tools)
-  return {
+  const body = {
     run_context: {
       agent: {
         agent_type: V5_FUNCTION,
@@ -292,13 +358,21 @@ export function buildV5Body({ model, messages, tools, effort, toolChoice }) {
     history_id_list: [],
     input: { user_message: { messages: [{ type: "text", text_content: whole }] } },
     turn_context: { todo_list: [], explicit_skill_names: [], is_user_retry: false, todo_list_source: "todo" },
-    options: { reasoning_effort_level: reasoningLevelOf(effort) },
-    turn: {
-      user_message_id: randomBytes(12).toString("hex"),
-      conversation_id: randomUUID().replace(/-/g, ""),
-      agent_run_id: `arun_${randomBytes(10).toString("hex")}`,
-    },
   }
+  // Only set options.reasoning_effort_level when an explicit effort maps to a
+  // v5 level; otherwise omit it (upstream default), preserving v3 semantics.
+  // Sampling fields (temperature/top_p/max_tokens/stop/penalties/seed/n) are
+  // not part of the v5 wire schema — live probe 2026-12-31: the gateway
+  // accepts and ignores them (max_tokens=8 still returned 68 completion
+  // tokens; stop=["3"] still returned all lines), so they are not sent here.
+  const level = reasoningLevelOf(effort)
+  if (level) body.options = { reasoning_effort_level: level }
+  body.turn = {
+    user_message_id: randomBytes(12).toString("hex"),
+    conversation_id: randomUUID().replace(/-/g, ""),
+    agent_run_id: `arun_${randomBytes(10).toString("hex")}`,
+  }
+  return body
 }
 
 // ── stream: v5 events → v3 SOLO events ─────────────────────────────────────
@@ -539,17 +613,117 @@ export function soloResponse(events) {
   })
 }
 
+// How long to keep listening for context_config after the client aborted
+// before context_config arrived (override CPA_TRAE_V5_STOP_WAIT_MS).
+const STOP_WAIT_MS = (() => {
+  const n = Number(process.env.CPA_TRAE_V5_STOP_WAIT_MS)
+  return Number.isFinite(n) && n > 0 ? n : 5000
+})()
+
+function abortError() {
+  const err = new Error("This operation was aborted")
+  err.name = "AbortError"
+  return err
+}
+
+// watchContextId reads one tee branch only until context_config gives the
+// context_id (then cancels itself). It lets v5Send learn the id even when the
+// caller aborts before the main stream has consumed context_config, so the
+// server-side generation can still be cancelled with /api/agent/v5/stop.
+function watchContextId(body, onContext, onEnd) {
+  let reader
+  try {
+    reader = body.getReader()
+  } catch {
+    onEnd?.()
+    return { cancel() {} }
+  }
+  let stopped = false
+  let found = false
+  const cancel = () => {
+    if (stopped) return
+    stopped = true
+    try { reader.cancel().catch(() => {}) } catch {}
+    try { reader.releaseLock() } catch {}
+  }
+  ;(async () => {
+    const dec = new TextDecoder("utf-8", { fatal: false })
+    let buf = ""
+    let event = ""
+    let data = []
+    const flush = () => {
+      if (!data.length) { event = ""; return "" }
+      const raw = data.join("\n")
+      data = []
+      const name = event
+      event = ""
+      if (name !== "context_config") return ""
+      try {
+        const d = JSON.parse(raw)
+        return d && d.context_id != null ? String(d.context_id) : ""
+      } catch {
+        return ""
+      }
+    }
+    try {
+      while (!stopped) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buf += dec.decode(value, { stream: true })
+        let idx
+        while (!stopped && (idx = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, idx).replace(/\r$/, "")
+          buf = buf.slice(idx + 1)
+          if (line === "") {
+            const id = flush()
+            if (id) { found = true; onContext?.(id); cancel(); return }
+            continue
+          }
+          if (line.startsWith(":")) continue
+          if (line.startsWith("event:")) { event = line.slice(6).trim(); continue }
+          if (line.startsWith("data:")) { data.push(line.slice(5).replace(/^ /, "")); continue }
+        }
+      }
+      if (!stopped) {
+        const tail = buf.replace(/\r$/, "")
+        if (tail.startsWith("data:")) data.push(tail.slice(5).replace(/^ /, ""))
+        else if (tail.startsWith("event:")) event = tail.slice(6).trim()
+        const id = flush()
+        if (id) { found = true; onContext?.(id) }
+      }
+    } catch {
+      // aborted / errored stream: nothing more to learn
+    } finally {
+      if (!found && !stopped) onEnd?.()
+      try { reader.releaseLock() } catch {}
+    }
+  })()
+  return { cancel }
+}
+
 // v5Send performs one CN/SOLO chat turn over v5/generate. Returns the
 // converted v3-style SSE Response on 200, or the raw upstream Response on
 // >=400 (so the loader's status mapping applies unchanged).
 export async function v5Send(auth, { json, model, device, signal }) {
-  const bodyObj = buildV5Body({
-    model,
-    messages: json?.messages,
-    tools: json?.tools,
-    effort: json?.reasoning_effort,
-    toolChoice: json?.tool_choice,
-  })
+  let bodyObj
+  try {
+    bodyObj = buildV5Body({
+      model,
+      messages: json?.messages,
+      tools: json?.tools,
+      effort: json?.reasoning_effort,
+      toolChoice: json?.tool_choice,
+    })
+  } catch (err) {
+    if (err instanceof V5UnsupportedContentError) {
+      return jsonResponse(
+        { error: { type: "invalid_request_error", code: err.code, message: err.message } },
+        400,
+        { "x-cpa-local": "1" },
+      )
+    }
+    throw err
+  }
   if (!bodyObj) {
     return jsonResponse(
       { error: { type: "invalid_request_error", code: "empty_prompt", message: "Trae v5：展平后的对话是空的，无法发起请求。" } },
@@ -557,42 +731,109 @@ export async function v5Send(auth, { json, model, device, signal }) {
       { "x-cpa-local": "1" },
     )
   }
+  if (signal?.aborted) throw abortError()
   const sealed = sealV5(JSON.stringify(bodyObj))
+  // The fetch uses our own controller so a caller abort before context_config
+  // does not tear down the stream before we can learn the context_id and tell
+  // the server to stop generating.
+  const upstream = new AbortController()
+  const ctx = { contextId: "", historyIds: [] }
+  let aborted = false
+  let stopSent = false
+  let stopTimer = null
+  let watcher = null
+
+  const sendStop = () => {
+    if (stopSent || !ctx.contextId) return false
+    stopSent = true
+    const s = sealV5(JSON.stringify({ context_id: ctx.contextId, action: "cancel" }))
+    fetch(`${v5Host()}${V5_STOP_PATH}`, {
+      method: "POST",
+      headers: v5Headers(auth, device, s),
+      body: s.body,
+      signal: AbortSignal.timeout(5000),
+    })
+      .then((r) => r.body?.cancel?.().catch(() => {}))
+      .catch(() => {})
+    return true
+  }
+  const abortUpstream = () => {
+    try { upstream.abort() } catch {}
+  }
+  const clearTimer = () => {
+    if (stopTimer) { clearTimeout(stopTimer); stopTimer = null }
+  }
+  const giveUp = () => {
+    clearTimer()
+    watcher?.cancel?.()
+    abortUpstream()
+  }
+  const finish = () => {
+    signal?.removeEventListener?.("abort", onAbort)
+    // Aborted before context_config: keep the watcher alive — it is still
+    // waiting for the context_id needed to cancel the server-side task.
+    if (aborted && !ctx.contextId) return
+    giveUp()
+  }
+  const onAbort = () => {
+    aborted = true
+    if (sendStop()) { finish(); return }
+    if (!stopTimer) {
+      stopTimer = setTimeout(giveUp, STOP_WAIT_MS)
+      stopTimer.unref?.()
+    }
+  }
+
+  if (signal) signal.addEventListener("abort", onAbort, { once: true })
   let res
   try {
     res = await fetch(`${v5Host()}${V5_PATH}`, {
       method: "POST",
       headers: v5Headers(auth, device, sealed),
       body: sealed.body,
-      signal,
+      signal: upstream.signal,
     })
   } catch (err) {
+    signal?.removeEventListener?.("abort", onAbort)
+    clearTimer()
     if (signal?.aborted) throw err
     return { __fetchError: err }
   }
-  if (res.status >= 400) return res
+  if (res.status >= 400) {
+    signal?.removeEventListener?.("abort", onAbort)
+    clearTimer()
+    return res
+  }
+  if (!res.body) {
+    signal?.removeEventListener?.("abort", onAbort)
+    clearTimer()
+    return res
+  }
 
-  // The turn keeps generating (and billing) server-side if the client drops
-  // mid-stream — tell v5 to stop when the signal aborts.
-  const ctx = { contextId: "", historyIds: [] }
-  const stop = () => {
-    if (!ctx.contextId) return
-    const s = sealV5(JSON.stringify({ context_id: ctx.contextId, action: "cancel" }))
-    fetch(`${v5Host()}${V5_STOP_PATH}`, { method: "POST", headers: v5Headers(auth, device, s), body: s.body, signal: AbortSignal.timeout(5000) })
-      .then((r) => r.body?.cancel?.().catch(() => {}))
-      .catch(() => {})
-  }
-  const onAbort = () => stop()
-  if (signal) {
-    if (signal.aborted) onAbort()
-    else signal.addEventListener("abort", onAbort, { once: true })
-  }
-  const turn = v5Turn(res, { modelLabel: model, ctx })
+  // One branch feeds the event stream; the other only watches for
+  // context_config so an early abort can still cancel the server task.
+  const [stream, watch] = res.body.tee()
+  watcher = watchContextId(
+    watch,
+    (id) => {
+      ctx.contextId = id
+      if (aborted) {
+        sendStop()
+        giveUp()
+      }
+    },
+    () => {
+      if (aborted && !ctx.contextId) giveUp()
+    },
+  )
+  if (signal?.aborted) onAbort()
+
+  const turn = v5Turn({ body: stream }, { modelLabel: model, ctx })
   const events = (async function* () {
     try {
       for await (const ev of turn) yield ev
     } finally {
-      signal?.removeEventListener?.("abort", onAbort)
+      finish()
     }
   })()
   return soloResponse(events)
