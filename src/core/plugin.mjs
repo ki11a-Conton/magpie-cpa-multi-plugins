@@ -18,6 +18,7 @@ export function definePlugin(spec) {
     checkin,
     models,
     headers,
+    options,
   } = spec
 
   if (!id || typeof id !== "string") throw new Error("definePlugin: id 必填")
@@ -53,7 +54,10 @@ export function definePlugin(spec) {
         methods: methods(),
 
         refresh: refresh ?? (async () => undefined),
-        loader,
+        // the loader may read the plugin's options (auth.options) live from
+        // the host: magpie.option(provider, key) — passed through here.
+        loader: (getAuth) => loader(getAuth, _input),
+        ...(Array.isArray(options) ? { options } : {}),
         ...(usage ? { usage } : {}),
         ...(checkin ? { checkin } : {}),
       },

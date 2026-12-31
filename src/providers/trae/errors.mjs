@@ -210,6 +210,12 @@ export function responseForUpstream(status, text, ctx = {}) {
   if (isModelMismatchCode(code) || n === 404) {
     return modelError(404, "model_unavailable", `上游找不到这个模型或通道（HTTP ${n} / code ${code || "-"}）。原始：${detail}`)
   }
+  // v5/generate answers HTTP 400 {"code":4023,"message":"model config not
+  // found for …"} for a model it doesn't know — same classification as the v3
+  // path's in-stream 4023 (frameResponse → 404 model_unknown).
+  if (code === 4023) {
+    return modelError(404, "model_unknown", `上游不认识这个模型字段（code 4023）。原始：${detail}`)
+  }
   if (n >= 500 || n === 0) {
     return upstreamError(ctx.upstreamStatus ?? (n || 502), "upstream_error", `Trae 上游服务异常（HTTP ${n || "?"}）。原始：${detail}`)
   }

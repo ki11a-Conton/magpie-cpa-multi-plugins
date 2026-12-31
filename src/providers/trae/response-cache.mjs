@@ -18,11 +18,14 @@ export function cacheConfig() {
   }
 }
 
-export function cacheKeyFor(auth, preparedBody, variant, cfg = cacheConfig()) {
+export function cacheKeyFor(auth, preparedBody, variant, cfg = cacheConfig(), channel = "legacy") {
   if (!cfg.enabled || !preparedBody) return null
   const h = createHash("sha256")
   h.update("trae-local-response-cache/v1\n")
   h.update(`variant=${variant}\n`)
+  // v5/generate and the legacy llm_utils_chat answer differently for the same
+  // prepared body; keep their cache entries apart when agent_v5 is toggled.
+  h.update(`channel=${channel}\n`)
   if (cfg.scope === "account") h.update(`uid=${String(auth?.metadata?.uid ?? auth?.uid ?? "")}\n`)
   h.update(preparedBody)
   return h.digest("hex")

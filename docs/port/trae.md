@@ -158,3 +158,68 @@ node scripts/check.mjs
 - 9074「当前参与用户太多」是瞬时的：换新 16 位 deviceId 重试可成功（实测 2/3）。
 - checkinHook 最多 3 轮；9074 / EPROTO / ECONNRESET / TLS 瞬断重试；1001 不重试。
 - 旧 429 limit-notices 是 12-18 4011 的遗留，已清理。
+
+
+---
+
+## 2026-12-31 CN/SOLO 聊天迁移到 v5/generate（v0.6.23）
+
+背景：2026-12-26 起 Trae CN 对非自家 App 的 `llm_utils_chat` 统一回
+`403 {"code":4011,"access_rejected [U002]"}`（本机 pno SOLO 账号 + 同人 CN token
+2026-12-31 复测，六项功能全 429；模型目录 `get_detail_param` 同 token 仍 200/57 条）。
+改用官方客户端（3.4.44）走的 `POST /api/agent/v5/generate`（AES-256-GCM 密封）。
+
+改动：
+- 新 `src/providers/trae/v5.mjs`：密封 `sealV5/unsealV5`、v5 头集 `v5Headers`、
+  请求体 `buildV5Body`（messages 展平 + tools → capabilities + effort → level）、
+  流转换 `v5RoundEvents/v5ToSolo`（v5 事件 → 既有 v3 SOLO 事件）、`v5Send`
+  （含 abort → `/api/agent/v5/stop`、停滞 `V5_STALL`）。
+- `loader.mjs`：CN/SOLO 分支从 `fetch(llm_utils_chat)` 换成 `v5Send`；窥错 / 4011
+  设备形状修复 / `response-cache` / `solosse` 的 v3→OpenAI 转换原样复用。
+- `errors.mjs`：`responseForUpstream` 增加 `code 4023` → 404 `model_unknown`
+  （v5 对未知模型回 HTTP 400 + 4023）。
+- 插件开关（`auth.options`，供应商编辑器可切，默认开）：`agent_v5` —— 开：CN/SOLO 走 v5；关：走旧 `llm_utils_chat`。`definePlugin` 增 `options` 声明并把插件输入传给 loader。
+- Intl 未动：`isIntlModel` 分流、`intl.mjs` 的 chat_sessions 路径与 `auto` 行为原样。
+
+协议事实（2026-12-31 真实账号实测，`scripts/probe-v5-functional.mjs`、`scripts/probe-v5-plugin-path.mjs`）：
+- 密封：32 B `BASE_KEY` 前 8 字节 XOR 8 B salt（hex → `x-request-pin`），AES-256-GCM，
+  12 B nonce，AAD = `x-requested-at`（Unix 秒），`body = base64(nonce‖ct‖tag)`；
+  AAD 改错 → `400 {"error":"crypto decrypt failed"}`。
+- 头：`x-harness:1` 必带（缺 → `400 4001`）；身份头缺 → `401 1001`；版本 3.4.44/20261222。
+- `function`：`solo_work_lite` 被 v5 接受且**原生暴露声明工具**（`metadata.allowed_tool_names`
+  非空、`tool_call_delta.tool_name` 直接是客户端工具名）；`chat_v3` 只支持纯文本
+  （`allowed_tool_names` 恒空，模型只能写 DSML 文本）；`solo_agent/_lite` 仍 403 4011。
+- 工具声明：`available_tool_list=[names]` + `mcp_tool_names={client:[names]}` +
+  `mcp_tools=[{server_name:"client", defer_loading_server_name:"client", tools:[{name,
+  description, input_schema(JSON 字符串)}]}]`（缺 `mcp_tool_names` 不暴露任何工具）。
+- 响应是明文 SSE；事件词表 `context_config/history/metadata/reasoning_delta/
+  output_text_delta/tool_call_delta/token_usage/request_completion/error/...`；
+  `parent_agent_run_id` 的子代理流丢弃；`/api/agent/v5/stop`（同密封）→
+  `{"code":0,"message":"success"}`。
+- 也观察到过一次“罐头期”（2026-12-31 早段）：v5 对任意请求回同一条 `User: hi` 的
+  固定流（假 token 也 200）——随后恢复正常实时输出，脚本与测试都按实时行为写。
+
+实测（本机 `pno` SOLO + 同人 CN token 两个账号，经插件 loader 全链路）：
+文本流式 nonce 回显 ✓、非流式聚合 ✓、reasoning（17×23→391，reasoning_content 有值）✓、
+多轮（暗号「紫色香蕉」）✓、工具调用（`get_weather` → finish=tool_calls → 工具结果回传后
+「晴 3°C」）✓、流式 usage（prompt/completion/cache/reasoning 维度）✓、取消（abort）✓、
+未知模型 → 400 `upstream_4023`（现归 404 `model_unknown`）、空提示 → 400；Intl 路径同 loader 200 ✓。
+单测：`tests/trae-v5.test.mjs` 26 条（密封往返/AAD 绑定/头集/字段映射/展平/工具/
+流转换/停滞/abort→stop/空对话/effort 边界/多模态拒绝/abort 早于 context_config）。
+全量 482 pass / 0 fail；`check.mjs`、`verify.mjs` 绿。
+
+审计修复（2026-12-31 续）：
+- `reasoningLevelOf()`：未指定 / auto / none / off / default / 未知值返回 null，`buildV5Body`
+  省略 `options.reasoning_effort_level`（不再一律 high）；合法档位仍映射 light/high/extra_high。
+- `messageText()`/`flattenTranscript()`：图片（image_url/image/input_image）、音频
+  （input_audio）、文件（file）等非文本 part 抛 `V5UnsupportedContentError`，`v5Send`
+  回 400 `unsupported_content`（`x-cpa-local`），零出网、不静默降级。
+- `response-cache.mjs`：cache key 增加 `channel=v5|legacy`，`agent_v5` 开关切换后
+  v3/v5 缓存不互串。
+- 采样参数核实：真机探针确认 v5 网关接受但忽略 temperature/top_p/max_tokens/stop/
+  presence_penalty/frequency_penalty/seed/n（证据：`options.max_tokens=8` 仍回 68
+  completion tokens、`options.stop=["3"]` 仍输出完整 1–20、全字段一起发输出逐字相同）；
+  v5 不下发，旧 v3 通道仍按白名单下发（见 `payload.mjs` 与 `trae-chat.test.mjs`）。
+- abort 早于 `context_config`：`res.body.tee()` 旁路 watcher 只监听 context_config，
+  abort 后继续等到 context_id（最多 5 s）再调 `/api/agent/v5/stop`；流里始终没有
+  context_id 则断开上游且不误发 stop。

@@ -4,6 +4,7 @@
 // 15 位数字 device id + 64 位 hex machine id 给 200，旧的 16 位 + UUID 形状
 // 回 HTTP 200 + 流内 code 4011「exceeded the rate limit」，同一账号官方 App 正常。
 // 存量账号的 metadata 里是旧形状，插件在 4011 时按 uid 派生 15/64 重试一次并记盘。
+// 2026-12-31 起 CN/SOLO 聊天走 v5/generate，设备形状语义不变，测试喂 v5 事件。
 
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -33,11 +34,12 @@ const OLD_AUTH = {
 }
 
 const RATE_4011 = 'event:error\ndata:{"code":4011,"message":"We\'re sorry, your requests have exceeded the rate limit. Please wait and try again later.","extra":null}\n\n'
-// SOLO 协议的正文字段是 event:output + {"response": ...}（见 solosse.mjs parseEvent）
+// v5 的正文形态：output_text_delta 增量 + request_completion 收束
+// （v5ToSolo 把它回写成 v3 SOLO 的 output/done 事件，见 solosse.mjs）
 const OK_SSE =
-  'event:metadata\ndata:{"model":"","session_id":"s-1"}\n\n' +
-  'event:output\ndata:{"response":"OK"}\n\n' +
-  'event:done\ndata:{"finish_reason":"stop"}\n\n'
+  'event:context_config\ndata:{"context_id":"ctx-x"}\n\n' +
+  'event:output_text_delta\ndata:{"delta":"OK"}\n\n' +
+  'event:request_completion\ndata:{"status":"completed","finish_reason":"stop"}\n\n'
 
 function installFetch(handler) {
   const calls = []

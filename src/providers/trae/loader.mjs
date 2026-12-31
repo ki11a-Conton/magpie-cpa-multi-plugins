@@ -1,11 +1,12 @@
 import { jsonResponse, modelError } from "../../core/errors.mjs"
-import { CN, isIntlModel, sanitizeModelName, staticModels, variantOf } from "./context.mjs"
+import { CN, isIntlModel, PROVIDER, sanitizeModelName, staticModels, variantOf } from "./context.mjs"
 import { soloHeaders } from "./headers.mjs"
 import { blockDerivedDevice, deviceForChat, rememberDevice, repairCandidate } from "./device.mjs"
 import { prepareBody } from "./payload.mjs"
 import { frameResponse, responseForUpstream } from "./errors.mjs"
 import { soloOnce, soloStream } from "./solosse.mjs"
 import { intlOnce, intlStream } from "./intl.mjs"
+import { v5Send } from "./v5.mjs"
 import { parseJson, truncate } from "./util.mjs"
 import { sanitizeMessages } from "./blocklist.mjs"
 import { cacheConfig, cacheKeyFor, recordResponse, responseCache } from "./response-cache.mjs"
@@ -13,10 +14,14 @@ import { cacheConfig, cacheKeyFor, recordResponse, responseCache } from "./respo
 const RETRY_DELAYS_MS = [400]
 
 export function loaderHook() {
-  return async (getAuth) => {
+  return async (getAuth, pluginInput) => {
     const auth = await getAuth()
     if (!auth?.access) return {}
     const variant = variantOf(auth)
+    // 插件选项（供应商编辑器 → 插件选项）：magpie.option(provider, key) 只有在用户
+    // 明确关掉时才是 false；没有 magpie 宿主（OpenCode / 测试）时视为开。
+    const optionOn = (key) => pluginInput?.magpie?.option?.(PROVIDER, key) !== false
+    const v5Channel = optionOn("agent_v5")
 
     return {
       baseURL: `${CN.agentHost}/api/agent/v3`,
@@ -70,9 +75,9 @@ export function loaderHook() {
 
         const prepared = prepareBody(init?.body, { variant, resolvedModel: requested })
         const model = prepared.model || requested
-        const target = `${CN.agentHost}${CN.epChat}`
+        const json = prepared.json ?? parseJson(prepared.body) ?? {}
         const cacheCfg = cacheConfig()
-        const cacheKey = cacheKeyFor(auth, prepared.body, variant, cacheCfg)
+        const cacheKey = cacheKeyFor(auth, prepared.body, variant, cacheCfg, v5Channel ? "v5" : "legacy")
 
         if (cacheKey) {
           const hit = responseCache.lookup(cacheKey, cacheCfg)
@@ -89,30 +94,48 @@ export function loaderHook() {
         let lastText = ""
 
         const device = deviceForChat(auth, variant)
+        const legacyTarget = `${CN.agentHost}${CN.epChat}`
+        // 插件选项 agent_v5（供应商编辑器 → 插件选项，默认开）：
+        //   开 → CN/SOLO 聊天走 /api/agent/v5/generate（AES 密封体）；
+        //   关 → 走旧 /api/agent/v3/llm_utils_chat 通道（2026-12-26 起多数账号 4011）。
+        // v5Send 把 v5 事件回写成 v3 SOLO SSE，所以下面窥错 / 4011 修复 / 缓存 /
+        // solosse 的尾巴对两条通道都适用。
+        const sendChat = (dev, signal) =>
+          v5Channel
+            ? v5Send(auth, { json, model, device: dev, signal })
+            : fetch(legacyTarget, {
+                method: "POST",
+                headers: soloHeaders(auth, { stream: true, device: dev }),
+                body: prepared.body,
+                signal,
+              })
         for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
           if (attempt > 0) await sleep(RETRY_DELAYS_MS[attempt - 1], init?.signal)
 
           let res
           try {
-            res = await fetch(target, {
-              method: "POST",
-              headers: soloHeaders(auth, { stream: true, device }),
-              body: prepared.body,
-              signal: init?.signal,
-            })
+            res = await sendChat(device, init?.signal)
           } catch (err) {
             if (init?.signal?.aborted) throw err
             lastStatus = 0
             lastText = String(err?.message ?? err)
             continue
           }
+          if (res?.__fetchError) {
+            if (init?.signal?.aborted) throw res.__fetchError
+            lastStatus = 0
+            lastText = String(res.__fetchError?.message ?? res.__fetchError)
+            continue
+          }
           if (res.status >= 500) {
             lastStatus = res.status
-            lastText = await res.text()
+            lastText = await res.text().catch(() => "")
             continue
           }
           if (res.status >= 400) {
-            lastText = await res.text()
+            // the adapter's own local 400 (empty_prompt) is already shaped
+            if (res.headers?.get?.("x-cpa-local")) return res
+            lastText = await res.text().catch(() => "")
             return responseForUpstream(res.status, lastText, { model, upstreamStatus: res.status })
           }
 
@@ -120,7 +143,7 @@ export function loaderHook() {
           if (peek.code === 4011) {
             const candidate = repairCandidate(auth, variant)
             if (candidate) {
-              const repaired = await retryWithDevice(auth, variant, candidate, target, prepared.body, init?.signal)
+              const repaired = await retryWithDevice(sendChat, candidate, init?.signal)
               if (repaired && !repaired.is4011) {
                 rememberDevice(auth, candidate)
                 const recorded = cacheKey ? recordResponse(repaired.response, cacheKey, cacheCfg) : repaired.response
@@ -187,15 +210,10 @@ async function peekStreamError(res) {
   return { code, raw: m[1] }
 }
 
-async function retryWithDevice(auth, variant, device, target, body, signal) {
+async function retryWithDevice(sendChat, device, signal) {
   try {
-    const res = await fetch(target, {
-      method: "POST",
-      headers: soloHeaders(auth, { stream: true, device }),
-      body,
-      signal,
-    })
-    if (res.status >= 400) return undefined
+    const res = await sendChat(device, signal)
+    if (res?.__fetchError || !res || res.status >= 400) return undefined
     const peek = await peekStreamError(res)
     return { response: res, is4011: peek.code === 4011 || peek.code === 1001 }
   } catch {
