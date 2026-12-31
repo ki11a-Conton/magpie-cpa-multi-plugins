@@ -5,9 +5,19 @@ import { join } from "node:path"
 import { regionOf } from "./context.mjs"
 
 const require = createRequire(import.meta.url)
-const REFRESH_AFTER_MS = 4 * 60_000
-const FIRST_WAIT_MS = 2000
-const FAIL_BACKOFF_MS = 30_000
+
+const REFRESH_INTERVAL_MS = 5 * 60_000
+const BASE_RETRY_DELAY_MS = 30_000
+const MAX_RETRY_DELAY_MS = 5 * 60_000
+const REQUEST_TIMEOUT_MS = 35_000
+const FIRST_WAIT_MS = 5_000
+const EMPTY_RESULT_ERROR = "-100004"
+const CLIENT_FAILURE_ERROR = "-100005"
+const TRUSTED_ERROR_DOMAIN = "WorkBuddyTuringSdk"
+const ERROR_CODE_PATTERN = /^-?\d{1,10}$/
+const ERROR_MAX_CHARS = 64
+const DEVICE_TOKEN_HEADER = "x-device-token"
+const DEVICE_TOKEN_ERROR_HEADER = "x-device-token-error"
 const FALLBACK_CHANNEL_ID = 109144
 
 let testTokenSource = null
@@ -19,10 +29,19 @@ const state = {
   productName: "WorkBuddy",
   productVersion: "",
   productRealm: "",
+  started: false,
   token: "",
   tokenAt: 0,
+  error: "",
+  consecutiveFailures: 0,
   inflight: null,
-  nextRetryAt: 0,
+  firstSettled: null,
+  markFirstSettled: null,
+  firstWaitApplied: false,
+  timer: null,
+  lastLatencyMs: 0,
+  lastFailureAt: 0,
+  lastSuccessAt: 0,
 }
 
 function disabled() {
@@ -157,7 +176,7 @@ function loadSdk(install) {
   try {
     const sdk = require(install.sdkDir)
     if (!sdk?.isSupported?.()) return null
-    sdk.configure(install.channelId, install.productName, install.productVersion)
+    sdk.configure(install.channelId, install.productName, install.productVersion, false)
     return sdk
   } catch {
     return null
@@ -174,80 +193,170 @@ function ensureSdk() {
   return sdk
 }
 
-function startRefresh() {
-  if (state.inflight) return state.inflight
+function normalizeDeviceRiskError(input) {
+  if (input && typeof input === "object" && input.reason) return CLIENT_FAILURE_ERROR
+  const code = input && typeof input === "object" ? input.code : undefined
+  const domain = input && typeof input === "object" ? input.domain : undefined
+  if (domain === TRUSTED_ERROR_DOMAIN && typeof code === "number" && Number.isInteger(code) && code !== 0) {
+    return sanitizeDeviceRiskError(String(code))
+  }
+  return CLIENT_FAILURE_ERROR
+}
+
+function sanitizeDeviceRiskError(raw) {
+  const value = String(raw ?? "").trim()
+  return ERROR_CODE_PATTERN.test(value) ? value : CLIENT_FAILURE_ERROR
+}
+
+export function buildDeviceRiskHeaders(snapshot) {
+  const token = String(snapshot?.token ?? "").replace(/[\r\n]/g, "").trim()
+  if (token) return { [DEVICE_TOKEN_HEADER]: token }
+  const error = String(snapshot?.error ?? "").replace(/[^\x20-\x7E]/g, "").trim().slice(0, ERROR_MAX_CHARS)
+  if (error) return { [DEVICE_TOKEN_ERROR_HEADER]: error }
+  return {}
+}
+
+function deviceRiskSnapshot() {
+  if (state.token) return { token: state.token }
+  if (state.error) return { error: state.error }
+  return {}
+}
+
+function nextRetryDelay() {
+  const exponent = Math.min(Math.max(state.consecutiveFailures - 1, 0), 16)
+  return Math.min(BASE_RETRY_DELAY_MS * 2 ** exponent, MAX_RETRY_DELAY_MS)
+}
+
+function recordFailure(code) {
+  state.error = code
+  state.consecutiveFailures += 1
+  state.lastFailureAt = Date.now()
+}
+
+function schedule(delayMs) {
+  if (!state.started) return
+  if (state.timer) clearTimeout(state.timer)
+  state.timer = setTimeout(() => {
+    state.timer = null
+    if (state.started) void refreshDeviceToken()
+  }, Math.max(0, delayMs))
+  state.timer.unref?.()
+}
+
+async function fetchFromSdk() {
   const sdk = ensureSdk()
-  if (!sdk) return Promise.resolve("")
-  const p = Promise.resolve()
-    .then(() =>
-      sdk.fetchDeviceToken({
-        usingCachedMessage: true,
-        includesOutdatedMessage: true,
-        includesDeviceInfo: true,
-        timeoutMs: 15_000,
+  if (!sdk) return { failed: CLIENT_FAILURE_ERROR }
+  const token = await sdk.fetchDeviceToken({
+    usingCachedMessage: true,
+    includesOutdatedMessage: true,
+    includesDeviceInfo: true,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+  })
+  return { token: typeof token === "string" ? token.trim() : "" }
+}
+
+async function fetchFromTestSource() {
+  const token = await testTokenSource()
+  return { token: typeof token === "string" ? token.trim() : "" }
+}
+
+async function fetchOnce() {
+  const startedAt = Date.now()
+  let nextDelay = REFRESH_INTERVAL_MS
+  try {
+    const result = testTokenSource ? await fetchFromTestSource() : await fetchFromSdk()
+    if (result.failed) {
+      recordFailure(result.failed)
+      nextDelay = nextRetryDelay()
+    } else if (!result.token) {
+      recordFailure(EMPTY_RESULT_ERROR)
+      nextDelay = nextRetryDelay()
+    } else {
+      state.token = result.token
+      state.tokenAt = Date.now()
+      state.error = ""
+      state.consecutiveFailures = 0
+      state.lastSuccessAt = state.tokenAt
+    }
+  } catch (err) {
+    recordFailure(normalizeDeviceRiskError(err))
+    nextDelay = nextRetryDelay()
+  } finally {
+    state.lastLatencyMs = Date.now() - startedAt
+  }
+  const settle = state.markFirstSettled
+  state.markFirstSettled = null
+  settle?.()
+  schedule(nextDelay)
+}
+
+function refreshDeviceToken() {
+  if (state.inflight) return state.inflight
+  const task = fetchOnce().finally(() => {
+    if (state.inflight === task) state.inflight = null
+  })
+  state.inflight = task
+  return task
+}
+
+function ensureStarted() {
+  if (state.started) return
+  state.started = true
+  state.firstWaitApplied = false
+  state.firstSettled = new Promise((resolve) => {
+    state.markFirstSettled = resolve
+  })
+  void refreshDeviceToken()
+}
+
+async function waitReady(timeoutMs) {
+  if (!state.started || !state.firstSettled || state.firstWaitApplied) return
+  state.firstWaitApplied = true
+  let timer
+  try {
+    await Promise.race([
+      state.firstSettled,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, timeoutMs))
+        timer.unref?.()
       }),
-    )
-    .then((token) => {
-      const t = typeof token === "string" ? token.trim() : ""
-      if (t) {
-        state.token = t
-        state.tokenAt = Date.now()
-        state.nextRetryAt = 0
-      }
-      return t
-    })
-    .catch(() => {
-      state.nextRetryAt = Date.now() + FAIL_BACKOFF_MS
-      return ""
-    })
-    .finally(() => {
-      if (state.inflight === p) state.inflight = null
-    })
-  state.inflight = p
-  return p
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+function realmAllows(auth) {
+  const realm = regionOf(auth)
+  if (state.productRealm) return realm === state.productRealm
+  return realm === "cn"
 }
 
 export async function turingDeviceToken() {
-  if (testTokenSource) {
-    if (state.token && Date.now() - state.tokenAt < REFRESH_AFTER_MS) return state.token
-    const t = String((await testTokenSource()) ?? "").trim()
-    if (t) {
-      state.token = t
-      state.tokenAt = Date.now()
-    }
-    return t
-  }
   if (disabled()) return ""
-  const now = Date.now()
-  if (state.token) {
-
-    if (now - state.tokenAt >= REFRESH_AFTER_MS && !state.inflight && now >= state.nextRetryAt) {
-      void startRefresh()
-    }
-    return state.token
-  }
-  if (now < state.nextRetryAt) return ""
-  const p = startRefresh()
-  const timeout = new Promise((resolve) => setTimeout(() => resolve(""), FIRST_WAIT_MS))
-  return Promise.race([p, timeout]).then((t) => (typeof t === "string" ? t : ""))
+  if (!testTokenSource) ensureSdk()
+  ensureStarted()
+  if (Object.keys(deviceRiskSnapshot()).length === 0) await waitReady(FIRST_WAIT_MS)
+  return state.token || ""
 }
 
 export async function withTuringDeviceToken(headers, auth) {
   if (!testTokenSource) {
     if (disabled()) return headers
-    const sdk = ensureSdk()
-    if (!sdk) return headers
-    if (state.productRealm && regionOf(auth) !== state.productRealm) return headers
-    if (!state.productRealm && regionOf(auth) !== "cn") return headers
+    ensureSdk()
+    if (!realmAllows(auth)) return headers
   }
-  const token = await turingDeviceToken()
-  if (token) headers["x-device-token"] = token
-  return headers
+  ensureStarted()
+  if (Object.keys(deviceRiskSnapshot()).length === 0) await waitReady(FIRST_WAIT_MS)
+  return Object.assign(headers, buildDeviceRiskHeaders(deviceRiskSnapshot()))
 }
 
 export function prefetchTuringDeviceToken() {
-  if (!testTokenSource && disabled()) return
-  void turingDeviceToken().catch(() => {})
+  if (!testTokenSource) {
+    if (disabled()) return
+    ensureSdk()
+  }
+  ensureStarted()
 }
 
 export const _internals = {
@@ -255,12 +364,51 @@ export const _internals = {
     testTokenSource = fn
   },
   reset() {
+    if (state.timer) clearTimeout(state.timer)
     state.sdk = null
     state.sdkDir = ""
+    state.channelId = FALLBACK_CHANNEL_ID
+    state.productName = "WorkBuddy"
+    state.productVersion = ""
+    state.productRealm = ""
+    state.started = false
     state.token = ""
     state.tokenAt = 0
+    state.error = ""
+    state.consecutiveFailures = 0
     state.inflight = null
-    state.nextRetryAt = 0
+    state.firstSettled = null
+    state.markFirstSettled = null
+    state.firstWaitApplied = false
+    state.timer = null
+    state.lastLatencyMs = 0
+    state.lastFailureAt = 0
+    state.lastSuccessAt = 0
     testTokenSource = null
+  },
+  snapshot() {
+    return {
+      ...deviceRiskSnapshot(),
+      started: state.started,
+      firstWaitApplied: state.firstWaitApplied,
+      consecutiveFailures: state.consecutiveFailures,
+      lastLatencyMs: state.lastLatencyMs,
+    }
+  },
+  buildDeviceRiskHeaders,
+  refresh() {
+    return refreshDeviceToken()
+  },
+  raw() {
+    return {
+      token: state.token,
+      error: state.error,
+      consecutiveFailures: state.consecutiveFailures,
+      lastLatencyMs: state.lastLatencyMs,
+      lastFailureAt: state.lastFailureAt,
+      lastSuccessAt: state.lastSuccessAt,
+      started: state.started,
+      firstWaitApplied: state.firstWaitApplied,
+    }
   },
 }

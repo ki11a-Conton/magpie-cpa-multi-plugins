@@ -150,3 +150,23 @@ node scripts/check.mjs
 - 插件（0.6.18）：`context.mjs` 版本常量 5.14.2 / 2.191.1；`chatHeaders` 补 `x-client-version` / `x-client-platform` /
   `x-client-product` / `x-feature-module:""`；`turing.mjs` 自动发现最新版本目录，无需改动。
 - 校验：全量 441/441/0（新增 1 条「5.14.2 CLI 新头」断言）。
+
+
+---
+
+## 2026-12-31 二次对齐：5.14.2 设备风控（0.6.19）
+
+- 事故：0.6.18 第一发真机请求（17:55:29）200 之后，17:55:36 同账号 **134\*\*\*\*5070** 被 APISIX 网关回 `401 Authorization Required` HTML；
+  17:56:00 refresh 回 `12153 invalid_grant: refresh token revoked`，账号被服务端登出（JWT exp=2027-01-14，不是过期）。
+  同一秒另一账号 14750479684 用**同一套 0.6.18 头**拿到 200。
+- 依据 5.14.2 `cli/dist/turing-device-token-worker.js`（未压缩源码）与 bundle 内 `TuringDeviceTokenService` /
+  `DeviceRiskHeaderProvider` / `buildDeviceRiskHeaders` 重写 `turing.mjs`：
+  - 刷新间隔 4min → **5min**；失败退避：固定 30s → **30s·2^(n−1)、封顶 5min**，成功清零。
+  - `fetchDeviceToken` `timeoutMs` 15000 → **35000**；`configure` 第 4 参 `keychainStorageEnabled=false`。
+  - 有界等待 2000 → **5000ms**，且**只给进程内第一次请求**（`firstWaitApplied`），随后只读快照；快照已有 token/error 不等。
+  - 失败不再静默：SDK 抛错/不可用 → `x-device-token-error: -100005`；空结果 → `-100004`；`WorkBuddyTuringSdk` 域整数码原样；
+    token 优先于 error；error 只留可打印 ASCII 截 64 字符（与官方 `buildDeviceRiskHeaders` 同形）。
+  - `_internals.raw()/snapshot()/refresh()` 供测试与排查；未改任何聊天/计费/签到头。
+- 测试：`workbuddy-turing` 3 → 8 条（失败形态、可信域码、token 优先、退避计数、header 清洗、默认禁用）；全量 **446/446/0**。
+- 真机：0.6.19 只做 SDK 冒烟（magpie-bun 内首调 105ms 拿到 1298B `v3:` token、二次 0ms 命中缓存），
+  **没有**再向 workbuddy 发聊天请求；134\*\*\*\*5070 需重新登录。

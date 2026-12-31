@@ -1,3 +1,18 @@
+# Release v0.6.19
+
+**WorkBuddy 5.14.2 设备风控对齐（X-Device-Token / X-Device-Token-Error）**（2026-12-31）
+
+0.6.18 后第一发真机请求 200、第二发即被网关 401 并 `12153 refresh token revoked`（账号被服务端登出）。倒查后按官方 `turing-device-token-worker.js` + `TuringDeviceTokenService` 重写 `turing.mjs`：
+
+- 刷新间隔 4min → **5min**；失败退避由固定 30s 改为 **30s·2^(n−1)、封顶 5min**，成功清零。
+- `fetchDeviceToken` 超时 15000 → **35000ms**；`configure` 补第 4 参 `keychainStorageEnabled=false`。
+- 首次快照有界等待 2000 → **5000ms**（= `DEVICE_RISK_LOOKUP_TIMEOUT_MS`），且**只给进程内第一次请求**，之后只读快照不再赌。
+- 失败不再静默省略：抛错/不可用 → `x-device-token-error: -100005`；空结果 → `-100004`；`WorkBuddyTuringSdk` 域整数码原样；token 优先于 error；error 只留可打印 ASCII、≤64 字符（与 `buildDeviceRiskHeaders` 同形）。
+- 新增 `_internals.raw()/snapshot()/refresh()` 观测口；`workbuddy-turing` 测试 3 → 8 条，全量 **446 / 446 / 0**。
+- 未再向 WorkBuddy 上游发聊天请求；真机只做 magpie-bun 下的 SDK 冒烟（105ms 拿到 `v3:` token，二次 0ms 缓存）。
+
+---
+
 # Release v0.6.18
 
 **WorkBuddy 5.14.2 反风控同步**（2026-12-31）
