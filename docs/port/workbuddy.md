@@ -223,3 +223,25 @@ node scripts/check.mjs
 - `workbuddyPlugin()` 构造时即 `prefetchTuringDeviceToken()`（magpie 加载插件 ≈ 官方 desktop 的 `post-ready.prefetch-turing-device-token`）：首个请求前 token 已就绪，之后按 5 分钟后台刷新。
 - magpie-bun 实测：洗白 env 后首调 207ms 拿到 1366B token（env 变了长度 1362→1366，环境确实影响 payload）。
 - 校验：`workbuddy-turing` 9 → 10 条（新增 workerEnv 洗白断言），全量 **448/448/0**。
+
+
+---
+
+## 2026-12-31 0.6.22：官方实测抓包 ground truth → 对齐 /v3/config 头族与 CN 探测 UA
+
+- 方法：自写 Python MITM（`cryptography` 现场签 CA + 按主机叶子证书，监听 127.0.0.1:8787）；清掉 `ELECTRON_RUN_AS_NODE` 后
+  `WorkBuddy.exe --proxy-server=http://127.0.0.1:8787 --ignore-certificate-errors` 启动，子进程 `HTTPS_PROXY` + `NODE_TLS_REJECT_UNAUTHORIZED=0`。
+  （踩坑：`ELECTRON_RUN_AS_NODE=1` 残留会让 WorkBuddy 每次从 shell 起都秒退，launcher 记 `nonzero-death`；清掉即 `beacon-ok`。）
+- 抓到 `GET https://www.workbuddy.cn/v3/config`（UA `WorkBuddy/5.14.2 WorkBuddy/5.14.2 CLI/2.191.1`）完整头：
+  Accept / Authorization(len 1637) / X-Product: SaaS / X-Requested-With: XMLHttpRequest / User-Agent /
+  X-Request-ID(32 hex) / X-User-Id / X-Domain: www.workbuddy.cn / **X-Device-Token: v3:…（len 1362）** /
+  X-Client-Version: 5.14.2 / X-Client-Platform: windows / X-Client-Product: WorkBuddy / X-IDE-Version: 5.14.2 / **X-Product-Version: 5.14.2**。
+  **无** X-Codebuddy-Request、无 X-IDE-Type/Name。`POST /v2/report` 同款头族（也带 X-Device-Token 1362）。
+  ⇒ 官方抓包里的 X-Device-Token 长度 1362 与我们的 worker token 完全一致（主进程日志 18:51/18:53 startup 也是 1362）。
+- 对照发现插件旧 `v3ConfigHeaders` 缺 `x-client-version/platform/product`、`x-ide-version`、`x-product-version`、`x-request-id`，还多发了官方没有的 `x-codebuddy-request`；
+  CN 目录探测用的还是老 UA `CodeBuddyIDE/4.12.0 CodeBuddy/4.12.0`。
+- 修复（0.6.22）：`v3ConfigHeaders(auth, ua)` 加 `ua === OFFICIAL_CHAT_UA` 官方分支（按抓包原样，`x-request-id` CN 用 `officialMessageID()` 32 hex）；
+  `probesFor("cn")` → `[OFFICIAL_CHAT_UA, V3_CONFIG_UA]`；legacy `V3_CONFIG_UA` / `V3_CONFIG_CLI_UA` 分支保留。
+- 测试：`workbuddy-audit` 新增「CN 目录探测优先官方 UA」断言（x-client-*、x-ide-version、x-product-version、x-request-id、无 x-codebuddy-request），全量 **449/449/0**。
+- 未抓到 `/chat/completions`：CUA 请求 WorkBuddy 窗口授权超时（APP_ACCESS_TIMED_OUT），没驱动官方 UI 发消息；聊天头仍以 CLI 2.191.1 静态逆向为准。
+- 收尾：MITM 代理已停、临时目录已删；WorkBuddy 已按正常环境重新拉起（beacon-ok）。

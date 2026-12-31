@@ -157,6 +157,26 @@ export function v3ConfigHeaders(auth, ua) {
   const meta = auth?.metadata ?? {}
   const userAgent = ua || ""
 
+  if (userAgent === OFFICIAL_CHAT_UA) {
+    const h = {
+      authorization: `Bearer ${String(auth?.access ?? auth?.key ?? "")}`,
+      accept: "application/json, text/plain, */*",
+      "x-product": "SaaS",
+      "x-requested-with": "XMLHttpRequest",
+      "user-agent": userAgent,
+      "x-request-id": region === "cn" ? officialMessageID() : growthClientToken(),
+      "x-domain": REALMS[region].domain,
+      "x-client-version": WB_APP_VERSION,
+      "x-client-platform": process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux",
+      "x-client-product": "WorkBuddy",
+      "x-ide-version": WB_APP_VERSION,
+      "x-product-version": WB_APP_VERSION,
+    }
+    const uid = String(meta.uid ?? "")
+    if (uid) h["x-user-id"] = uid
+    return h
+  }
+
   const h = {
     authorization: `Bearer ${String(auth?.access ?? auth?.key ?? "")}`,
     accept: "application/json, text/plain, */*",

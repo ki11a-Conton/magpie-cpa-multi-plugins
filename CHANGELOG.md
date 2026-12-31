@@ -1,3 +1,13 @@
+# Release v0.6.22
+
+**实测抓包 ground truth：对齐官方 5.14.2 `/v3/config` 头族与 CN 目录探测 UA**（2026-12-31）
+
+- 自写 MITM（`--proxy-server` + `--ignore-certificate-errors` 启动官方桌面端）抓到 `GET https://www.workbuddy.cn/v3/config` 与 `POST /v2/report` 完整头：**X-Device-Token len 1362**（与我们的 worker token 一致）、`X-Client-Version/Platform/Product`、`X-IDE-Version:5.14.2`、`X-Product-Version:5.14.2`、`X-Request-ID`；**没有** `X-Codebuddy-Request`。
+- `v3ConfigHeaders` 加 `OFFICIAL_CHAT_UA` 官方分支（按抓包原样，含 `x-product-version` / `x-request-id`，去掉 `x-codebuddy-request`）；CN 目录探测 UA 改为 `[OFFICIAL_CHAT_UA, V3_CONFIG_UA]`。
+- `workbuddy-audit` 新增断言；全量 **449 / 449 / 0**。未抓到 `/chat/completions`（CUA 授权超时，未驱动官方 UI）。
+
+---
+
 # Release v0.6.21
 
 **WorkBuddy worker 环境洗白 + 加载即预取 token**（2026-12-31）

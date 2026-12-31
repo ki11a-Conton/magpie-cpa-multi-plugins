@@ -1,5 +1,5 @@
 import { configToProvider, providerModel, readSnapshot, writeSnapshot } from "../../core/models.mjs"
-import { PROVIDER, V3_CONFIG_CLI_UA, V3_CONFIG_UA, baseFor, regionOf, staticModels } from "./context.mjs"
+import { OFFICIAL_CHAT_UA, PROVIDER, V3_CONFIG_CLI_UA, V3_CONFIG_UA, baseFor, regionOf, staticModels } from "./context.mjs"
 import { v3ConfigHeaders } from "./headers.mjs"
 import { withTuringDeviceToken } from "./turing.mjs"
 
@@ -87,7 +87,7 @@ async function fetchV3(auth, ua) {
 }
 
 function probesFor(region) {
-  return region === "global" || region === "intl" ? [V3_CONFIG_UA, V3_CONFIG_CLI_UA] : [V3_CONFIG_UA]
+  return region === "global" || region === "intl" ? [V3_CONFIG_UA, V3_CONFIG_CLI_UA] : [OFFICIAL_CHAT_UA, V3_CONFIG_UA]
 }
 
 export async function discoverModels(auth) {

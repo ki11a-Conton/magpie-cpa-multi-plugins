@@ -143,6 +143,29 @@ test("workbuddy audit: 双 UA 目录取并集，CLI 探测同时带 CLI X-IDE �
   }
 })
 
+test("workbuddy audit: CN 目录探测优先用官方 WorkBuddy UA，带 X-Client-*/X-IDE-Version/X-Product-Version 且无 X-Codebuddy-Request", async () => {
+  const fake = installFetch(() => new Response(JSON.stringify({ code: 0, data: { models: [{ id: "official-ua-model", name: "m", maxOutputTokens: 1024 }] } }), { status: 200 }))
+  try {
+    const list = await discoverModels(AUTH)
+    assert.ok(list.find((m) => m.id === "official-ua-model"))
+    const official = fake.calls.find((c) => String(c.init.headers["user-agent"]).startsWith("WorkBuddy/"))
+    assert.ok(official, "应发出官方 WorkBuddy UA 的 /v3/config 请求")
+    const h = official.init.headers
+    assert.equal(h["user-agent"], "WorkBuddy/5.14.2 WorkBuddy/5.14.2 CLI/2.191.1")
+    assert.equal(h["x-client-version"], "5.14.2")
+    assert.equal(h["x-client-platform"], process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux")
+    assert.equal(h["x-client-product"], "WorkBuddy")
+    assert.equal(h["x-ide-version"], "5.14.2")
+    assert.equal(h["x-product-version"], "5.14.2")
+    assert.match(String(h["x-request-id"]), /^[0-9a-f]{32}$/)
+    assert.equal(h["x-user-id"], "shared-uid")
+    assert.equal(h["x-codebuddy-request"], undefined, "官方 5.14.2 /v3/config 不带 X-Codebuddy-Request")
+    assert.equal(h["x-ide-type"], undefined, "官方 /v3/config 不带 X-IDE-Type")
+  } finally {
+    fake.restore()
+  }
+})
+
 test("workbuddy audit: 一个账号的目录快照不会泄给同 realm 另一个账号", async () => {
   const a = { access: "AT-A", metadata: { uid: "uid-a", region: "cn", domain: "" } }
   const b = { access: "AT-B", metadata: { uid: "uid-b", region: "cn", domain: "" } }

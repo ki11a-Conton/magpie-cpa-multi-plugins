@@ -79,6 +79,18 @@
   - TuringShieldSDK 会读进程身份（`GetModuleFileNameW(NULL)` / `GetCommandLineW` / `CreateToolhelp32Snapshot` / `EnumProcessModules` / `IsDebuggerPresent`）：同一份 SDK 换宿主 exe，token 长度就变——node.exe 1290 / magpie-bun 1298 / WorkBuddy-app.exe 1362；Frida 只把 node 的 `GetModuleFileNameW(NULL)` 伪造成 WorkBuddy-app.exe 路径，token 立刻 1290→1362。
   - 插件 0.6.20 起优先用 `WorkBuddy-app.exe`（`ELECTRON_RUN_AS_NODE=1`）跑官方 `turing-device-token-worker.js` 出 token（同 exe、同 worker、同 stdout 协议）；找不到 exe/worker 才回退同进程 SDK。
   - 插件 0.6.21：worker 的环境变量洗白到系统必需项 + 代理（`WORKER_ENV_KEEP`，丢 `CPA_*`/`DSH_*` 等宿主私有变量——SDK 导入表有 `GetEnvironmentStringsW`）；`workbuddyPlugin()` 构造时即 `prefetchTuringDeviceToken()`（对齐官方 desktop 的 `post-ready.prefetch-turing-device-token`），插件加载就预热 worker，之后 5 分钟后台刷新。
+- **官方实测抓包（2026-12-31，MITM 8787 + `--proxy-server=127.0.0.1:8787 --ignore-certificate-errors` 启动桌面端）**：
+  - `GET https://www.workbuddy.cn/v3/config` 请求头（顺序按抓包）：
+    `Accept: application/json, text/plain, */*` · `Authorization: Bearer …(len 1637)` · `X-Product: SaaS` · `X-Requested-With: XMLHttpRequest` ·
+    `User-Agent: WorkBuddy/5.14.2 WorkBuddy/5.14.2 CLI/2.191.1` · `X-Request-ID: <32 hex>` · `X-User-Id: <uid>` · `X-Domain: www.workbuddy.cn` ·
+    `X-Device-Token: v3:…(len 1362)` · `X-Client-Version: 5.14.2` · `X-Client-Platform: windows` · `X-Client-Product: WorkBuddy` ·
+    `X-IDE-Version: 5.14.2` · `X-Product-Version: 5.14.2` · `Host: www.workbuddy.cn`
+    —— **没有** `X-Codebuddy-Request` / `X-IDE-Type` / `X-IDE-Name`。
+  - `POST /v2/report` 同款头族（多 `Content-Type: application/json;charset=UTF-8`、`Content-Length`），同样带 `X-Device-Token`（1362）与 `X-Product-Version`。
+  - `GET /v2/update?platform=workbuddy-win32-x64-user&version=5.14.2&…&format=zip`、`static.workbuddy.cn` / `galileotelemetry.tencent.com`（遥测）也在抓包内。
+  - 抓包未覆盖 `/chat/completions`（需官方 UI 真发一条消息；CUA 授权超时未执行）。
+  - 启动条件：`WorkBuddy.exe` 必须在不带 `ELECTRON_RUN_AS_NODE` 的环境里启动（否则 Electron 当 Node 跑 → 秒退，launcher 记 `nonzero-death`）；`--proxy-server` 对 Electron 网络栈生效，Node 子进程走 `HTTPS_PROXY` env（配 `NODE_TLS_REJECT_UNAUTHORIZED=0` 或信任抓包 CA）。
+- 插件 0.6.22：`v3ConfigHeaders` 加官方分支（`ua === OFFICIAL_CHAT_UA` 时按上面抓包原样：`x-client-version/platform/product`、`x-ide-version`、`x-product-version`、`x-request-id`（CN 32 hex）、`x-user-id`、`x-domain`，不带 `x-codebuddy-request`）；CN 目录探测 UA 改为 `[OFFICIAL_CHAT_UA, V3_CONFIG_UA]`（官方桌面用的是 WorkBuddy UA）；legacy `V3_CONFIG_UA`/`V3_CONFIG_CLI_UA` 分支保留。
   - `product.json` 的 `config.qimei36AppKey.win32="0WIN070JLSH64IEE"`；插件注入聊天、额度、签到、`/v3/config`，非匹配 realm 不加这两个头。
 - 请求体改写（`payload.mjs`）：`stream=true`；tools/tool_choice 归一；`developer→system`；脏 tool_call/悬空 tool 结果剔除；system 模板脱敏（Claude Code / Codex CLI / `You are an AI agent powered by DeepSeek` / harness 名称→the harness / tokens prefixed with @ 等）；`reasoning_effort` 镜像 `reasoning.effort`；onlyReasoning 模型默认 effort（deepseek-v4.1-flash/deepseek-v4-pro/glm-5.2/glm-5.3/glm-5.4/kimi-k2.8/kimi-k3/minimax-m4 等 high）；Global/Intl 首条必须 system；`max_completion_tokens→max_tokens`；`cache_retention` 默认 long（`*_DISABLE_PROMPT_CACHING_1H` 可切 short）；`WORKBUDDY_INLINE_REASONING=1` 才把历史 reasoning 折进 `<thought>`
 - 会话稳定性（`conversation.mjs`）：`X-Conversation-ID` = 入站 session 头 → 第一条 user 消息哈希 → 账号稳定；`X-Conversation-Request-ID` 按消息条数+末条内容；每账号 salt 落盘 `~/.cache/magpie/workbuddy-conv/<sha256(workbuddy|uid)[:16]>.json`；实测 hit 0→2304/2433、credit 0.09→0.01
