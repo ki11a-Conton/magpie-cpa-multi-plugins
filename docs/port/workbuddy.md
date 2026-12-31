@@ -170,3 +170,29 @@ node scripts/check.mjs
 - 测试：`workbuddy-turing` 3 → 8 条（失败形态、可信域码、token 优先、退避计数、header 清洗、默认禁用）；全量 **446/446/0**。
 - 真机：0.6.19 只做 SDK 冒烟（magpie-bun 内首调 105ms 拿到 1298B `v3:` token、二次 0ms 命中缓存），
   **没有**再向 workbuddy 发聊天请求；134\*\*\*\*5070 需重新登录。
+
+
+---
+
+## 2026-12-31 深逆：Turing token 绑进程身份 → 改用 WorkBuddy-app.exe worker（0.6.20）
+
+- **Frida 17.32.1 插桩**（spawn node.exe，probe 加载 5.14.2 `turing_sdk.node` 真取 token，hook kernel32）看到 SDK 取 token 时调用：
+  `GetModuleFileNameW/A(NULL)` → `E:\node\node.exe`；`GetModuleFileNameW(hmod)` → `…\turing_sdk.node`；
+  `GetCommandLineA/W` 多次；`CreateToolhelp32Snapshot(0x4,0)`、`EnumProcessModules`、`IsDebuggerPresent`、`GetCurrentProcess`。
+- **同一份 SDK，换宿主 exe，token 长度就变**：node.exe 1286/1290、magpie-bun.exe 1298、WorkBuddy-app.exe（`ELECTRON_RUN_AS_NODE=1` 跑探针）**1362**。
+- **Frida 只伪造 `GetModuleFileNameW(NULL)`**（hmod==NULL 且 buffer 够大时写 `…\versions\5.14.2\WorkBuddy-app.exe` 并改返回值）→ node 的 token **1290 → 1362**，与真 WorkBuddy-app.exe 相同。
+  ⇒ Turing token 的载荷绑定进程镜像路径（与 Marvis `GetModuleFileNameA` 判据同源）。
+- **官方桌面端怎么算 token**（`~/.workbuddy/logs/main.log`、`daemon.log`）：
+  `scope=turing-sdk` 的 `[TuringSdk] device token ready {"reason":"startup","prefix":"v3:","length":1314,"durationMs":162}`，并每 5 分钟 `background device token refresh ready`；
+  daemon 侧 `[ParentRPC] rpc slow {"channel":"desktopHost:getTuringDeviceToken"…}` → **WorkBuddy-app.exe 主进程**算、CLI 经 RPC 取。
+- **官方 CLI 的 worker 管线**（bundle 里 `buildTuringWorkerLaunch` / `runTuringDeviceTokenWorkerProcess` / `createTuringWorkerProxyBinding`）：
+  `command=process.execPath`（= WorkBuddy-app.exe），`args=[…execArgv, <resources>\app.asar.unpacked\cli\dist\turing-device-token-worker.js]`，
+  env `ELECTRON_RUN_AS_NODE=1` + `CODEBUDDY_TURING_WORKER=1` + `CODEBUDDY_TURING_WORKER_CONFIG={addonPath,channelId,productName,productVersion,keychainStorageEnabled,requestTimeoutMs:35000,budgetMs:125000}`；
+  stdio pipe（**stdin 保持打开**——关掉会触发 worker 的 `parentGone` 立刻 exit 0，stdout 什么都读不到），stdout 逐行找 `__TURING_RESULT__{ok,token|code}`，
+  budget=max(125000, timeout+30000)，超时杀进程回 `-1001`，无结果 `-100005`。
+- **插件 0.6.20**（`turing.mjs`）：新增 `workerOf()`（定位 `WorkBuddy-app.exe` / `turing-device-token-worker.js` / `build\Release\turing_sdk.node`）与
+  `runDeviceTokenWorker()`；`fetchFromSdk()` 优先走 worker（成功 `{token}`，失败 `{code}` 照旧走 `x-device-token-error`），找不到 exe/worker 才回退同进程 SDK。
+  实测：magpie-bun 内 `withTuringDeviceToken` 首调 **341ms 拿到 1362B `v3:` token**（此前同进程 SDK 为 1298B）。
+- 校验：`workbuddy-turing` 8 → 9 条（新增 `parseWorkerResult` 协议解析），全量 **447/447/0**。
+- 未解决：官方主进程 token 长度约 1306–1314（Electron 主进程环境），ELECTRON_RUN_AS_NODE worker token 1362（环境/命令行/模块列表不同）；
+  服务端是否要求"主进程那一份"未知。下一步候选：直接走 `desktopHost:getTuringDeviceToken` RPC 或 CDP 取官方 token 对照。

@@ -1,7 +1,8 @@
+import { spawn } from "node:child_process"
 import { createRequire } from "node:module"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { regionOf } from "./context.mjs"
 
 const require = createRequire(import.meta.url)
@@ -13,18 +14,25 @@ const REQUEST_TIMEOUT_MS = 35_000
 const FIRST_WAIT_MS = 5_000
 const EMPTY_RESULT_ERROR = "-100004"
 const CLIENT_FAILURE_ERROR = "-100005"
+const TIMEOUT_ERROR = "-1001"
 const TRUSTED_ERROR_DOMAIN = "WorkBuddyTuringSdk"
 const ERROR_CODE_PATTERN = /^-?\d{1,10}$/
 const ERROR_MAX_CHARS = 64
 const DEVICE_TOKEN_HEADER = "x-device-token"
 const DEVICE_TOKEN_ERROR_HEADER = "x-device-token-error"
 const FALLBACK_CHANNEL_ID = 109144
+const WORKER_ENV = "CODEBUDDY_TURING_WORKER"
+const WORKER_CONFIG_ENV = "CODEBUDDY_TURING_WORKER_CONFIG"
+const WORKER_RESULT_PREFIX = "__TURING_RESULT__"
+const WORKER_BUDGET_MS = 125_000
+const WORKER_RESULT_MAX_CHARS = 65536
 
 let testTokenSource = null
 
 const state = {
   sdk: null,
   sdkDir: "",
+  worker: null,
   channelId: FALLBACK_CHANNEL_ID,
   productName: "WorkBuddy",
   productVersion: "",
@@ -155,6 +163,21 @@ function compareVersions(a, b) {
   return 0
 }
 
+function workerOf(installDir, sdkDir) {
+  const resourceRoot = dirname(dirname(sdkDir))
+  const worker = join(resourceRoot, "cli", "dist", "turing-device-token-worker.js")
+  const addon = join(sdkDir, "build", "Release", "turing_sdk.node")
+  const exeCandidates =
+    process.platform === "win32"
+      ? [join(installDir, "WorkBuddy-app.exe"), join(installDir, "WorkBuddy.exe"), join(installDir, "CodeBuddy.exe")]
+      : process.platform === "darwin"
+        ? [join(installDir, "WorkBuddy"), join(installDir, "MacOS", "WorkBuddy"), join(installDir, "CodeBuddy")]
+        : [join(installDir, "workbuddy"), join(installDir, "WorkBuddy"), join(installDir, "codebuddy")]
+  const exe = exeCandidates.find((p) => existsSync(p))
+  if (!exe || !existsSync(worker) || !existsSync(addon)) return null
+  return { exe, worker, addon }
+}
+
 function resolveInstall() {
   for (const cand of installCandidates()) {
     const sdkDir = sdkDirOf(cand.dir)
@@ -163,6 +186,7 @@ function resolveInstall() {
     if (!version) continue
     return {
       sdkDir,
+      worker: workerOf(cand.dir, sdkDir),
       channelId: Number(product?.config?.turingSdk?.channelId) || FALLBACK_CHANNEL_ID,
       productName: String(product?.applicationName ?? product?.productName ?? "WorkBuddy"),
       productVersion: version,
@@ -243,9 +267,108 @@ function schedule(delayMs) {
   state.timer.unref?.()
 }
 
+export function parseWorkerResult(line) {
+  const text = String(line ?? "").trim()
+  if (!text.startsWith(WORKER_RESULT_PREFIX)) return null
+  try {
+    const parsed = JSON.parse(text.slice(WORKER_RESULT_PREFIX.length))
+    if (!parsed || typeof parsed !== "object") return null
+    if (parsed.ok === true && typeof parsed.token === "string") return { ok: true, token: parsed.token }
+    if (parsed.ok === false && typeof parsed.code === "string") return { ok: false, code: parsed.code }
+  } catch {
+
+  }
+  return null
+}
+
+function runDeviceTokenWorker(worker, requestTimeoutMs) {
+  const budgetMs = Math.max(WORKER_BUDGET_MS, requestTimeoutMs + 30_000)
+  const config = JSON.stringify({
+    addonPath: worker.addon,
+    channelId: state.channelId,
+    productName: state.productName,
+    productVersion: state.productVersion,
+    keychainStorageEnabled: false,
+    requestTimeoutMs,
+    budgetMs,
+  })
+  return new Promise((resolve) => {
+    let child
+    try {
+      child = spawn(worker.exe, [worker.worker], {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", [WORKER_ENV]: "1", [WORKER_CONFIG_ENV]: config },
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      })
+    } catch {
+      resolve({ code: CLIENT_FAILURE_ERROR })
+      return
+    }
+    let settled = false
+    let buffer = ""
+    let result = null
+    let budgetExceeded = false
+    let timer = null
+    const settle = (value) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      try {
+        child.kill?.()
+      } catch {
+
+      }
+      resolve(value)
+    }
+    timer = setTimeout(() => {
+      budgetExceeded = true
+      try {
+        child.kill("SIGKILL")
+      } catch {
+
+      }
+      settle({ code: TIMEOUT_ERROR })
+    }, budgetMs)
+    timer.unref?.()
+    child.stdout?.setEncoding?.("utf8")
+    child.stdout?.on("data", (chunk) => {
+      buffer += chunk
+      let idx = buffer.indexOf("\n")
+      while (idx >= 0) {
+        const line = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + 1)
+        const parsed = parseWorkerResult(line)
+        if (parsed) result = parsed
+        idx = buffer.indexOf("\n")
+      }
+      if (buffer.length > WORKER_RESULT_MAX_CHARS) buffer = ""
+    })
+    child.stderr?.setEncoding?.("utf8")
+    child.stderr?.on("data", () => {})
+    child.on("error", () => settle({ code: CLIENT_FAILURE_ERROR }))
+    child.on("close", () => {
+      if (result) {
+        if (result.ok) settle({ token: result.token })
+        else settle({ code: result.code })
+        return
+      }
+      if (budgetExceeded) {
+        settle({ code: TIMEOUT_ERROR })
+        return
+      }
+      settle({ code: CLIENT_FAILURE_ERROR })
+    })
+  })
+}
+
 async function fetchFromSdk() {
   const sdk = ensureSdk()
   if (!sdk) return { failed: CLIENT_FAILURE_ERROR }
+  if (state.worker) {
+    const workerResult = await runDeviceTokenWorker(state.worker, REQUEST_TIMEOUT_MS)
+    if (workerResult.token !== undefined) return { token: workerResult.token.trim() }
+    return { failed: sanitizeDeviceRiskError(workerResult.code) }
+  }
   const token = await sdk.fetchDeviceToken({
     usingCachedMessage: true,
     includesOutdatedMessage: true,
@@ -367,6 +490,7 @@ export const _internals = {
     if (state.timer) clearTimeout(state.timer)
     state.sdk = null
     state.sdkDir = ""
+    state.worker = null
     state.channelId = FALLBACK_CHANNEL_ID
     state.productName = "WorkBuddy"
     state.productVersion = ""
@@ -396,6 +520,10 @@ export const _internals = {
     }
   },
   buildDeviceRiskHeaders,
+  parseWorkerResult,
+  workerInfo() {
+    return state.worker ? { exe: state.worker.exe, worker: state.worker.worker, addon: state.worker.addon } : null
+  },
   refresh() {
     return refreshDeviceToken()
   },

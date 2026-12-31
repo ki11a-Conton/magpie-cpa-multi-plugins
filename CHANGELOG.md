@@ -1,3 +1,16 @@
+# Release v0.6.20
+
+**WorkBuddy Turing token 改由 WorkBuddy-app.exe 官方 worker 生成**（2026-12-31）
+
+Frida 插桩实测：TuringShieldSDK 取 token 时读进程身份（`GetModuleFileNameW(NULL)` / `GetCommandLineW` / `CreateToolhelp32Snapshot` / `EnumProcessModules` / `IsDebuggerPresent`）；同一份 SDK 换宿主 exe，token 长度就变（node.exe 1290 / magpie-bun 1298 / WorkBuddy-app.exe 1362）；只把 node 的 `GetModuleFileNameW(NULL)` 伪造成 WorkBuddy-app.exe 路径，token 立刻 1290→1362。
+
+- `turing.mjs` 新增 `workerOf()` + `runDeviceTokenWorker()`：优先起 **`WorkBuddy-app.exe`（`ELECTRON_RUN_AS_NODE=1`）+ 官方 `cli\dist\turing-device-token-worker.js`**，env `CODEBUDDY_TURING_WORKER=1` + `CODEBUDDY_TURING_WORKER_CONFIG={addonPath,channelId,productName,productVersion,keychainStorageEnabled,requestTimeoutMs:35000,budgetMs:125000}`，stdout 读 `__TURING_RESULT__{ok,token|code}`，budget 125s / 超时 `-1001`，与官方 CLI 的 worker 客户端同协议。
+- 失败码照旧：`-100004` / `-100005` / `-1001` / 可信域整数码 → `x-device-token-error`；token 优先于 error；找不到 exe/worker 时回退同进程 SDK。
+- `parseWorkerResult` 导出供测试；`workbuddy-turing` 8 → 9 条，全量 **447 / 447 / 0**。
+- 实测 magpie-bun 内首调 341ms 拿到 1362B `v3:` token；仍**没有**向 WorkBuddy 上游发聊天请求。
+
+---
+
 # Release v0.6.19
 
 **WorkBuddy 5.14.2 设备风控对齐（X-Device-Token / X-Device-Token-Error）**（2026-12-31）

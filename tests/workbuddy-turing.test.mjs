@@ -126,6 +126,17 @@ test("workbuddy turing: buildDeviceRiskHeaders 与官方同形（清洗/截断�
   assert.deepEqual(b({}), {})
 })
 
+test("workbuddy turing: parseWorkerResult 解析官方 __TURING_RESULT__ 协议", () => {
+  const p = _internals.parseWorkerResult
+  assert.deepEqual(p('__TURING_RESULT__{"ok":true,"token":"v3:abc"}'), { ok: true, token: "v3:abc" })
+  assert.deepEqual(p('  __TURING_RESULT__{"ok":false,"code":"-100004"}  '), { ok: false, code: "-100004" })
+  assert.deepEqual(p('__TURING_RESULT__{"ok":false,"code":"-1001"}'), { ok: false, code: "-1001" })
+  assert.equal(p("plain log line"), null)
+  assert.equal(p('__TURING_RESULT__{"ok":true}'), null, "缺失 token 字段视为无效")
+  assert.equal(p('__TURING_RESULT__not-json'), null)
+  assert.equal(p(""), null)
+})
+
 test("workbuddy turing: 测试环境默认不触发真实 SDK（token 为空、无 error 头）", async () => {
   _internals.reset()
   assert.equal(await turingDeviceToken(), "")
