@@ -39,7 +39,13 @@
 //   - tool_call_delta: {tool_call_id, tool_name, arguments_delta, index,
 //     execution_target:"harness"}; finish_reason "tool_calls".
 //   - POST /api/agent/v5/stop {"context_id":…,"action":"cancel"}, sealed the
-//     same way → 200 {"code":0,"message":"success"} (live, non-cached reply).
+//     same way → 200 {"code":0,"message":"success"}. Effectiveness verified
+//     live 2026-12-31 (8/8 trials, both api hosts): a running turn ends
+//     within ~2 s with request_completion{status:"interrupted"} and no
+//     token_usage. "cancel" is the only valid action (stop/abort → 400 4001);
+//     an unknown context_id → 409 5100010; stopping a finished context also
+//     returns 200 — so the 200 alone proves nothing, the stream's
+//     "interrupted" is the confirmation.
 //   - live content verified with the pno SOLO account: nonce echo, 17*23=391
 //     reasoning, multi-turn memory ("紫色香蕉"), native tool call get_weather,
 //     tool-result follow-up via the flattened transcript, kimi-k2.6/glm-5.3,

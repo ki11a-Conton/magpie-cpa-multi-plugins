@@ -206,7 +206,7 @@ node scripts/check.mjs
 未知模型 → 400 `upstream_4023`（现归 404 `model_unknown`）、空提示 → 400；Intl 路径同 loader 200 ✓。
 单测：`tests/trae-v5.test.mjs` 26 条（密封往返/AAD 绑定/头集/字段映射/展平/工具/
 流转换/停滞/abort→stop/空对话/effort 边界/多模态拒绝/abort 早于 context_config）。
-全量 473 pass / 0 fail；`check.mjs`、`verify.mjs` 绿。
+全量 482 pass / 0 fail；`check.mjs`、`verify.mjs` 绿。
 
 审计修复（2026-12-31 续）：
 - `reasoningLevelOf()`：未指定 / auto / none / off / default / 未知值返回 null，`buildV5Body`

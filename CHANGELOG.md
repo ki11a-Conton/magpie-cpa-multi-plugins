@@ -40,7 +40,7 @@
   这些参数不下发（真机探针确认网关忽略它们，见上）；`tool_choice` 只能靠提示词尽力而为；
   跨轮上下文仍由客户端整段重发。
 - 单测：新增 `tests/trae-v5.test.mjs`（26 条）；既有 trae 测试按 v5 线格式更新。
-  全量 473 pass / 0 fail；`check.mjs`/`verify.mjs` 绿。
+  全量 482 pass / 0 fail；`check.mjs`/`verify.mjs` 绿。
 - 真实请求（SOLO + CN 两个账号，经插件 loader）：文本 nonce 回显、非流式、reasoning
   （17×23→391）、多轮（紫色香蕉）、工具调用 + 工具结果回传（晴 3°C）、流式 usage、
   取消、未知模型/空提示错误、Intl 200——全部通过。
