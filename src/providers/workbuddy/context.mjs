@@ -10,8 +10,8 @@ export const ICON = ICON_WORKBUDDY
 
 export const REFRESH_LEAD_MS = 10 * 60_000
 
-export const WB_APP_VERSION = "5.13.2"
-export const WB_CLI_VERSION = "2.185.0"
+export const WB_APP_VERSION = "5.14.2"
+export const WB_CLI_VERSION = "2.191.1"
 
 export const OFFICIAL_CHAT_UA = `WorkBuddy/${WB_APP_VERSION} WorkBuddy/${WB_APP_VERSION} CLI/${WB_CLI_VERSION}`
 

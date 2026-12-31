@@ -1,3 +1,17 @@
+# Release v0.6.18
+
+**WorkBuddy 5.14.2 反风控同步**（2026-12-31）
+
+桌面端自更新 5.14.2（build `5.14.2+git-37286fcc2f0`），CLI 从 2.185.0 升到 **2.191.1**；逆向新版 `app.asar` 与 CLI bundle 后同步 `cpa-workbuddy`：
+
+- 版本串：`WB_APP_VERSION=5.14.2`、`WB_CLI_VERSION=2.191.1`；聊天 UA 变 `WorkBuddy/5.14.2 WorkBuddy/5.14.2 CLI/2.191.1`，`X-IDE-Version: 5.14.2`。
+- CLI 2.191.1 新增的请求头已对齐：`X-Client-Version: 5.14.2`、`X-Client-Platform: windows`、`X-Client-Product: WorkBuddy`、`X-Feature-Module: ""`（`resolveFeatureModule` 只在 ideType+ideName 都是 `cli` 时给 `cli_local`，WorkBuddy 桌面给空串）。
+- 逆向确认不需要带：`X-Channel-Type`（仅 telemetryClientInfo.channel 存在的 claw/automation 场景）、`X-Device-Id` / `X-Channel-Device-Id` / `X-Device-Name`（仅 `isDeviceReportPath` 设备上报路径）、`X-Model-ID`（仅搜索路径）。
+- 设备风控仍是 `X-Device-Token`：CLI `applyDeviceRiskHeaders` → `DeviceRiskHeaderProvider`，`DEVICE_RISK_LOOKUP_TIMEOUT_MS=5000`，缺 token 时回 `X-Device-Token-Error`。Turing SDK 升级（`TuringShieldSDK.dll` 2014760B、`turing_sdk.node` 162072B），channelId 仍 109144；实测 `configure(109144,"WorkBuddy","5.14.2")` + `fetchDeviceToken(...)` 122ms 返回 1242B `v3:...`，插件自动发现 5.14.2 目录无需改配置。
+- 测试补 1 条 5.14.2 头断言，全量 **441 / 441 / 0**。
+
+---
+
 # Release v0.6.16
 
 **magpie-cpa-multi-plugins** — 把 cpa-multi-plugins（CLIProxyAPI 的 Go 插件集合）移植成 magpie 供应商插件。一个包、五个供应商、五张卡。

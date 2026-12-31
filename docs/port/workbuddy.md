@@ -123,3 +123,30 @@ node scripts/check.mjs
 - 插件：`turing.mjs` 动态加载本机 SDK（零依赖），缓存/预热/2s 预算；realm 不匹配或
   SDK 不可用则省略；聊天/额度/签到/v3config 注入。
 - 聊天仍保留 CLI 的 X-Agent-Core/Runtime/Type（VLM 路径 5.13.2 去了，但 CLI 没去）。
+
+
+---
+
+## 2026-12-31 WorkBuddy 5.14.2 同步
+
+- 桌面端 5.14.2（build-id `5.14.2+git-37286fcc2f0`，`version` 37.10.3-47），CLI 2.185.0 → **2.191.1**。
+- 逆向 5.14.2 的 `app.asar` + `app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs`：
+  - `buildVlmGatewayHeaders` / `applyGatewayHeaders` / `applyTraceHeaders` 与 5.13.2 逐字一致（WorkBuddy/{app}×2 + CLI/{cli}）；
+    VLM 网关路径依旧没有 X-Agent-Core/Runtime/Type。
+  - `product.json`：`config.turingSdk.channelId=109144`、`config.qimei36AppKey={darwin:"0MAC070JLSCWV1CM", win32:"0WIN070JLSH64IEE"}`、endpoint `https://www.workbuddy.cn`。
+  - CLI 2.191.1 新增头：
+    - `X-Client-Version` / `X-Client-Platform` / `X-Client-Product`：`injectClientIdentityHeaders` 对第一方 URL 一律注入，
+      值 = productVersion(5.14.2) / `toCliClientOsPlatform()`(windows|macos|linux) / applicationName(WorkBuddy)。
+    - `X-Feature-Module`：`resolveFeatureModule`，传了 featureModule 用它；ideType 与 ideName 都是 `cli` 时 `cli_local`；
+      否则 undefined，模型调用处写成空串。桌面给 CLI 的 CLIENT_INFO_IDE_TYPE=WorkBuddy → 空串。
+    - `X-Channel-Type`：来自 telemetryClientInfo.channel，普通桌面聊天没有该字段，会被 `deleteHeaderCaseInsensitive` 删掉。
+    - `X-Device-Id` / `X-Channel-Device-Id` / `X-Device-Name`：仅 `isDeviceReportPath`（/auth/state、/auth/sessions/report 等）+ `shouldAttachDeviceHeaders()` 时注入。
+    - `X-Model-ID`：仅 search 路径。
+    - `X-Agent-*` 四件套（Core=agent-cli / Intent=craft / Purpose=conversation / Runtime=other，Type 由 `resolveModelCallAgentType` 给 main）未变。
+  - 设备风控：`applyDeviceRiskHeaders` → `DeviceRiskHeaderProvider`（Turing），`DEVICE_RISK_LOOKUP_TIMEOUT_MS=5000`，
+    `buildDeviceRiskHeaders` token 优先、error 截 64 字符写 `X-Device-Token-Error`。
+- Turing SDK 5.14.2：`TuringShieldSDK.dll` 2014760B、`turing_sdk.node` 162072B（5.13.2 是 1838120B / 151552B）。
+  实测 node 加载：`configure(109144,"WorkBuddy","5.14.2")` → `fetchDeviceToken({usingCachedMessage:true,includesOutdatedMessage:true,includesDeviceInfo:true,timeoutMs:15000})` 122ms 返回 1242B `v3:...`。
+- 插件（0.6.18）：`context.mjs` 版本常量 5.14.2 / 2.191.1；`chatHeaders` 补 `x-client-version` / `x-client-platform` /
+  `x-client-product` / `x-feature-module:""`；`turing.mjs` 自动发现最新版本目录，无需改动。
+- 校验：全量 441/441/0（新增 1 条「5.14.2 CLI 新头」断言）。

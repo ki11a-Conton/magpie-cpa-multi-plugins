@@ -1,7 +1,7 @@
-// WorkBuddy 5.13.2 头族对齐的回归
+// WorkBuddy 5.14.2 头族对齐的回归
 // （identity_headers.go + main.go backendHeaders + task_events.go growthDesktopUA）。
 //
-// 背景（2026-12-21）：官方桌面端自更新 5.13.2（CLI 仍 2.185.0）。逆向确认：
+// 背景（2026-12-31）：官方桌面端自更新 5.14.2（CLI 2.191.1）。逆向确认：
 //   · CLI 聊天头族与 5.13.1 逐字一致，只有 X-IDE-Version 漂到 5.13.2；
 //   · X-Agent-Core: agent-cli / X-Agent-Runtime / X-Agent-Type 仍在 CLI 里发送；
 //   · 主进程新增 Turing 设备风控头 X-Device-Token（见 workbuddy-turing.test.mjs）。
@@ -24,10 +24,10 @@ const V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{
 const HEX16 = /^[0-9a-f]{32}$/
 const HEX8 = /^[0-9a-f]{16}$/
 
-test("wb: 版本常量对齐官方 5.13.2 / CLI 2.185.0", () => {
-  assert.equal(WB_APP_VERSION, "5.13.2")
-  assert.equal(WB_CLI_VERSION, "2.185.0")
-  assert.equal(OFFICIAL_CHAT_UA, "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0")
+test("wb: 版本常量对齐官方 5.14.2 / CLI 2.191.1", () => {
+  assert.equal(WB_APP_VERSION, "5.14.2")
+  assert.equal(WB_CLI_VERSION, "2.191.1")
+  assert.equal(OFFICIAL_CHAT_UA, "WorkBuddy/5.14.2 WorkBuddy/5.14.2 CLI/2.191.1")
   assert.equal(GROWTH_DESKTOP_UA, OFFICIAL_CHAT_UA, "growth UA 同步同一对版本串")
   // 登录端点的 clientUA 不随桌面版漂移（main.go:90）
   assert.equal(CLIENT_UA, "CLI/2.108.1 CodeBuddy/2.108.1")
@@ -40,7 +40,7 @@ test("wb: 聊天 UA 是官方形状且带当前版本", () => {
 
 test("wb: X-IDE-Version 升到官方当前版（不再是写死的 5.5.6）", () => {
   const h = chatHeaders(cnAuth)
-  assert.equal(h["x-ide-version"], "5.13.2")
+  assert.equal(h["x-ide-version"], "5.14.2")
   assert.notEqual(h["x-ide-version"], "5.5.6")
 })
 
@@ -99,6 +99,14 @@ test("wb: 2026-12 新头齐全（X-Agent-Runtime/Type/Core、X-Tenant-Id）", ()
   })
   assert.equal(withEnt["x-tenant-id"], "ent-9")
   assert.equal(withEnt["x-enterprise-id"], "ent-9")
+})
+
+test("wb: 5.14.2 CLI 新头（X-Client-Version/Platform/Product、X-Feature-Module）", () => {
+  const h = chatHeaders(cnAuth)
+  assert.equal(h["x-client-version"], "5.14.2")
+  assert.equal(h["x-client-platform"], process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux")
+  assert.equal(h["x-client-product"], "WorkBuddy")
+  assert.equal(h["x-feature-module"], "", "WorkBuddy 桌面 CLI 的 featureModule 为空（cli_local 只给独立 CLI）")
 })
 
 test("wb: 调用方已设的头不被覆盖（blank-only 语义）", () => {

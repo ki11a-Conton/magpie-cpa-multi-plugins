@@ -86,6 +86,10 @@ export function chatHeaders(auth, opts = {}) {
   if (!h["x-agent-runtime"]) h["x-agent-runtime"] = "other"
   if (!h["x-agent-type"]) h["x-agent-type"] = "main"
   if (!h["x-agent-core"]) h["x-agent-core"] = "agent-cli"
+  if (!h["x-client-version"]) h["x-client-version"] = WB_APP_VERSION
+  if (!h["x-client-platform"]) h["x-client-platform"] = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
+  if (!h["x-client-product"]) h["x-client-product"] = "WorkBuddy"
+  if (!("x-feature-module" in h)) h["x-feature-module"] = ""
 
   if (!h["acp-connection-id"]) h["acp-connection-id"] = randomUUID()
 

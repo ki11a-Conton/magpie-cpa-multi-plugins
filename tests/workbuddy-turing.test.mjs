@@ -1,4 +1,4 @@
-// WorkBuddy 5.13.2 的 Turing 设备风控头（X-Device-Token）
+// WorkBuddy 5.14.2 的 Turing 设备风控头（X-Device-Token）
 //   · 有 token 时注入 x-device-token
 //   · 同进程缓存，不重复向 SDK 取
 //   · 没有 token（未安装 WorkBuddy / SDK 失败）时静默省略
