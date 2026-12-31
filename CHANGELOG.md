@@ -1,3 +1,13 @@
+# Release v0.6.23
+
+**WorkBuddy 行为层节流：同账号 FIFO 串行 + 最小间隔 1200ms**（2026-12-31）
+
+- 新增 `throttle.mjs`：按 uid 的 FIFO 槽 + `minGapMs`（默认 1200ms，`CPA_WORKBUDDY_MIN_GAP_MS` 可调）；同一账号同时只放一个上游请求，流式响应要等 body 读到结束 / cancel 才放下一发（`holdResponse` 包 ReadableStream），`maxHoldMs` 10 分钟兜底；`CPA_WORKBUDDY_THROTTLE=0` 关闭；不同 uid 互不阻塞。
+- `loader.mjs` 聊天路径接入：rate-limit 检查后 `acquireAccountSlot`，拿 Response 后 `holdResponse` 挂 release，异常 `finally` 释放；节流关闭时零包装直通。
+- 新增 `tests/workbuddy-throttle.test.mjs` 5 条；全量 **454 / 454 / 0**。
+
+---
+
 # Release v0.6.22
 
 **实测抓包 ground truth：对齐官方 5.14.2 `/v3/config` 头族与 CN 目录探测 UA**（2026-12-31）

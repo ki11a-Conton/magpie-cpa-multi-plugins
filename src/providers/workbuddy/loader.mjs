@@ -6,6 +6,7 @@ import { prefetchTuringDeviceToken, withTuringDeviceToken } from "./turing.mjs"
 import { prepareForAuth } from "./payload.mjs"
 import { modelRateLimitedUntil, renderResetAt, responseForUpstream } from "./errors.mjs"
 import { chatOnce, chatStream } from "./stream.mjs"
+import { acquireAccountSlot, holdResponse } from "./throttle.mjs"
 import { parseJson, truncate } from "./util.mjs"
 
 const RETRY_DELAYS_MS = [400, 1200]
@@ -55,61 +56,76 @@ export function loaderHook() {
           )
         }
 
-        const prepared = prepareForAuth(init?.body, auth)
-
-        const conversation = conversationIds(auth, {
-          headers: init?.headers,
-          messages: parsed?.messages,
-          officialMessageId: region === "cn",
-        })
-        const headers = chatHeaders(auth, { conversation })
-
-        await withTuringDeviceToken(headers, auth)
-
-        const target = `${base}/v2/chat/completions`
-
-        let lastStatus = 0
-        let lastText = ""
-        for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
-          if (attempt > 0) await sleep(RETRY_DELAYS_MS[attempt - 1], init?.signal)
-
-          let res
-          try {
-            res = await fetch(target, {
-              method: "POST",
-              headers,
-              body: prepared.body,
-              signal: init?.signal,
-            })
-          } catch (err) {
-            if (init?.signal?.aborted) throw err
-            lastStatus = 0
-            lastText = String(err?.message ?? err)
-            continue
-          }
-
-          if (res.status >= 500) {
-            lastStatus = res.status
-            lastText = await res.text()
-            continue
-          }
-          if (res.status >= 400) {
-            lastText = await res.text()
-            return responseForUpstream(res.status, lastText, { auth, model: requested, upstreamStatus: res.status })
-          }
-
-          const wantsStream = parsed?.stream === true && init?.body !== undefined
-          const onError = (err) => frameResponse(err, { auth, model: requested })
-          return wantsStream
-            ? chatStream(res, { model: requested, auth, onError })
-            : chatOnce(res, { model: requested, auth, onError })
+        const releaseSlot = await acquireAccountSlot(uid, init?.signal)
+        let handedOff = false
+        let released = false
+        const releaseOnce = () => {
+          if (released) return
+          released = true
+          releaseSlot?.()
         }
+        try {
+          const prepared = prepareForAuth(init?.body, auth)
 
-        return responseForUpstream(lastStatus || 502, lastText, {
-          auth,
-          model: requested,
-          upstreamStatus: lastStatus || 502,
-        })
+          const conversation = conversationIds(auth, {
+            headers: init?.headers,
+            messages: parsed?.messages,
+            officialMessageId: region === "cn",
+          })
+          const headers = chatHeaders(auth, { conversation })
+
+          await withTuringDeviceToken(headers, auth)
+
+          const target = `${base}/v2/chat/completions`
+
+          let lastStatus = 0
+          let lastText = ""
+          for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+            if (attempt > 0) await sleep(RETRY_DELAYS_MS[attempt - 1], init?.signal)
+
+            let res
+            try {
+              res = await fetch(target, {
+                method: "POST",
+                headers,
+                body: prepared.body,
+                signal: init?.signal,
+              })
+            } catch (err) {
+              if (init?.signal?.aborted) throw err
+              lastStatus = 0
+              lastText = String(err?.message ?? err)
+              continue
+            }
+
+            if (res.status >= 500) {
+              lastStatus = res.status
+              lastText = await res.text()
+              continue
+            }
+            if (res.status >= 400) {
+              lastText = await res.text()
+              return responseForUpstream(res.status, lastText, { auth, model: requested, upstreamStatus: res.status })
+            }
+
+            const wantsStream = parsed?.stream === true && init?.body !== undefined
+            const onError = (err) => frameResponse(err, { auth, model: requested })
+            const response = wantsStream
+              ? await chatStream(res, { model: requested, auth, onError })
+              : await chatOnce(res, { model: requested, auth, onError })
+            if (!releaseSlot) return response
+            handedOff = true
+            return holdResponse(response, releaseOnce)
+          }
+
+          return responseForUpstream(lastStatus || 502, lastText, {
+            auth,
+            model: requested,
+            upstreamStatus: lastStatus || 502,
+          })
+        } finally {
+          if (!handedOff) releaseOnce()
+        }
       },
     }
   }

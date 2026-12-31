@@ -245,3 +245,15 @@ node scripts/check.mjs
 - 测试：`workbuddy-audit` 新增「CN 目录探测优先官方 UA」断言（x-client-*、x-ide-version、x-product-version、x-request-id、无 x-codebuddy-request），全量 **449/449/0**。
 - 未抓到 `/chat/completions`：CUA 请求 WorkBuddy 窗口授权超时（APP_ACCESS_TIMED_OUT），没驱动官方 UI 发消息；聊天头仍以 CLI 2.191.1 静态逆向为准。
 - 收尾：MITM 代理已停、临时目录已删；WorkBuddy 已按正常环境重新拉起（beacon-ok）。
+
+---
+
+## 2026-12-31 0.6.23：行为层节流（同账号串行 + 最小间隔）
+
+- 背景：zai 家已有 `concurrency.mjs` 的每号 1 并发闸门，WorkBuddy 没有——同一个号可以被连续猛打（多步工具调用/重试叠上来）。
+- 新增 `src/providers/workbuddy/throttle.mjs`：
+  - `acquireAccountSlot(uid, signal)`：按 uid 的 FIFO 队列 + `minGapMs`（默认 **1200ms**）最小开始间隔；前一个没 release 就一直等；`signal` abort 会立即退出队列。
+  - `holdResponse(resp, release)`：把上游 `Response.body` 包一层 ReadableStream，**读到 done / 被 cancel / 出错才 release**（流式响应全生命周期占着槽）；无 body 的响应立即 release。
+  - 兜底：`maxHoldMs` 默认 10 分钟，超时强制放行（防 body 没人消费卡死）；`CPA_WORKBUDDY_THROTTLE=0` 关闭；`CPA_WORKBUDDY_MIN_GAP_MS` 调间隔；`NODE_TEST_CONTEXT` 下默认关（测试用 `_internals.setPolicy({enabled:true})` 打开）。
+- `loader.mjs`：rate-limit（6004 本地注册表）检查之后 `await acquireAccountSlot(uid, init?.signal)`；拿到 `Response` 后 `handedOff=true; return holdResponse(response, releaseOnce)`，异常路径 `finally` 里 release；节流关闭时 `acquireAccountSlot` 返回 `null`，直接返回原 Response 不包流。
+- 测试：新增 `tests/workbuddy-throttle.test.mjs` 5 条（串行+间隔、跨账号不阻塞、holdResponse 读完/cancel/无 body、loader 集成「第一发流没读完第二发打不到上游」、默认策略），全量 **454/454/0**（`--test-timeout=90000`；用 60s 会把 zai 那条「默认等 60s」测试误伤成超时）。
