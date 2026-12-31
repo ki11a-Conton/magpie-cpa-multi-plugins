@@ -178,6 +178,7 @@ node scripts/check.mjs
   设备形状修复 / `response-cache` / `solosse` 的 v3→OpenAI 转换原样复用。
 - `errors.mjs`：`responseForUpstream` 增加 `code 4023` → 404 `model_unknown`
   （v5 对未知模型回 HTTP 400 + 4023）。
+- 插件开关（`auth.options`，供应商编辑器可切，默认开）：`agent_v5` —— 开：CN/SOLO 走 v5；关：走旧 `llm_utils_chat`。`definePlugin` 增 `options` 声明并把插件输入传给 loader。
 - Intl 未动：`isIntlModel` 分流、`intl.mjs` 的 chat_sessions 路径与 `auto` 行为原样。
 
 协议事实（2026-12-31 真实账号实测，`scripts/probe-v5-functional.mjs`、`scripts/probe-v5-plugin-path.mjs`）：

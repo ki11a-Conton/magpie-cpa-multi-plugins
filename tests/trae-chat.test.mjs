@@ -71,13 +71,25 @@ const V5_SSE = [
   "",
 ].join("\n")
 
-async function loaderFor(auth) {
-  const hooks = await traePlugin()({})
+async function loaderFor(auth, input = {}) {
+  const hooks = await traePlugin()(input)
   const loader = await hooks.auth.loader(async () => auth)
   return { loader, hooks }
 }
 
 const chatUrl = (loader) => `${loader.baseURL}/chat/completions`
+
+// test the plugin option switch (agent_v5) below — how magpie exposes it:
+const optionInput = (value) => ({ magpie: { option: (_provider, key) => (key === "agent_v5" ? value : undefined) } })
+
+const LEGACY_SSE = [
+  "event:output",
+  'data:{"response":"旧通道"}',
+  "",
+  "event:done",
+  'data:{"finish_reason":"stop"}',
+  "",
+].join("\n")
 
 test("trae: CN 请求打到 v5/generate，头是 v5 客户端那一套（带密封头）", async () => {
   const fake = installFetch(() => sse(V5_SSE))
@@ -358,5 +370,43 @@ test("trae: Intl 的 auto 走服务端挑模型（model_name 留空）", async (
     assert.equal(sent.initial_message.model_name, "")
   } finally {
     fake.restore()
+  }
+})
+test("trae: agent_v5 开关关掉 → 走旧 llm_utils_chat 通道（v3 形状 + 旧头）", async () => {
+  const fake = installFetch(() => sse(LEGACY_SSE))
+  try {
+    const { loader } = await loaderFor(CN_AUTH, optionInput(false))
+    const res = await loader.fetch(chatUrl(loader), {
+      method: "POST",
+      body: JSON.stringify({ model: "glm-5.2", stream: true, messages: [{ role: "user", content: "hi" }] }),
+    })
+    assert.equal(res.status, 200)
+    const call = fake.calls[0]
+    assert.equal(call.url, "https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat", "开关关闭后走旧通道")
+    const sent = JSON.parse(call.init.body)
+    assert.equal(sent.function, "solo_work_lite")
+    assert.equal(sent.config_name, "glm-5.2")
+    assert.equal(sent.stream, true)
+    assert.equal(call.init.headers["x-cloudide-token"], "AT1")
+    const text = await res.text()
+    assert.match(text, /"content":"旧通道"/)
+  } finally {
+    fake.restore()
+  }
+})
+
+test("trae: agent_v5 开关开着/未声明（默认）→ 走 v5/generate", async () => {
+  for (const input of [optionInput(true), {}]) {
+    const fake = installFetch(() => sse(V5_SSE))
+    try {
+      const { loader } = await loaderFor(CN_AUTH, input)
+      await loader.fetch(chatUrl(loader), {
+        method: "POST",
+        body: JSON.stringify({ model: "glm-5.2", stream: true, messages: [{ role: "user", content: "hi" }] }),
+      })
+      assert.equal(fake.calls[0].url, "https://trae-api-cn.mchost.guru/api/agent/v5/generate")
+    } finally {
+      fake.restore()
+    }
   }
 })

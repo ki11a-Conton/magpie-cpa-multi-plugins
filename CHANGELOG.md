@@ -18,6 +18,7 @@
   （`metadata.allowed_tool_names` 非空、`tool_call_delta.tool_name` 就是客户端工具名）；
   `chat_v3` 只支持纯文本（模型只能写 DSML 文本）。
 - `errors.mjs`：`responseForUpstream` 增加 `code 4023` → 404 `model_unknown`（v5 未知模型）。
+- 插件开关（auth.options，默认开）：`agent_v5` —— 开：CN/SOLO 走 v5 通道；关：走旧 llm_utils_chat 通道。
 - Intl 谱系未动（`isIntlModel` 分流、chat_sessions 路径、`auto` 行为原样）。
 - 已知取舍：v5 请求体没有 v3 那些采样字段（temperature/top_p/max_tokens/stop/...），
   这些参数不再下发；`tool_choice` 只能靠提示词尽力而为；跨轮上下文仍由客户端整段重发。

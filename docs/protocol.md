@@ -44,6 +44,7 @@
 
 - 谱系：CN（`cn`）、SOLO CN（`solo`）、Intl（`intl`）
 - **CN/SOLO 聊天自 2026-12-31 起走 v5**：`POST https://trae-api-cn.mchost.guru/api/agent/v5/generate`（`v5.mjs`；`CPA_TRAE_V5_HOST` 可改 host）。原 `POST /api/agent/v3/llm_utils_chat` 自 2026-12-26 起对非自家 App 统一回 `403 {"code":4011,"access_rejected [U002]"}`，已弃用
+- **插件开关（`auth.options`，供应商编辑器 → 插件选项）**：`agent_v5` 默认开 —— CN/SOLO 聊天走 v5 通道；关掉走旧 `llm_utils_chat` 通道（2026-12-26 起多数账号 4011）。键名与官方 magpie Trae 插件的 v5 开关同名。`loader.mjs` 用 `pluginInput.magpie.option(provider, key) !== false` 实时读取（无 host 视为开）
   - 密封体：AES-256-GCM；密钥 = 32 B `BASE_KEY` 前 8 字节 XOR 8 B 随机 salt（hex 进 `x-request-pin`）；12 B nonce；AAD = `x-requested-at`（Unix 秒，ascii）；`body = base64(nonce ‖ ciphertext ‖ tag)`。实测把 `x-requested-at` 改错 → `400 {"error":"crypto decrypt failed"}`，证明网关按此解密
   - 响应是明文 `text/event-stream`（无响应加密）
   - 头集（`v5Headers`）：`authorization: Cloud-IDE-JWT <token>` / `x-ide-token` / `x-app-id` / `app-version:x-ide-version:3.4.44` / `x-ide-version-code:x-app-version-code:20261222` / `x-device-id`(15) / `x-machine-id`(64 hex) / `x-harness:1` / `x-bridge-transport:aha` / `x-agent-host-type:0` / `x-lgw-req-sdk-type:3` / `x-trae-exec-review-capability:exec_review_v1` / `x-user-region:CN` / `x-os-version` / `x-request-id` / `x-trae-request-id` / `traceparent` 一串 / `x-request-pin` `x-requested-at` `x-requested-at-ms`；UA `TraeClient/TTNet`。实测缺 `x-harness` 即 `400 4001`；身份头缺 → `401 1001`

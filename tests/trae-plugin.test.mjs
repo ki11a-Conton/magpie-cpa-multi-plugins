@@ -88,6 +88,20 @@ test("trae: auth 形状 + 三条登录方式", async () => {
   assert.equal(hooks.provider.id, PROVIDER)
 })
 
+test("trae: auth.options 声明 agent_v5 开关（默认开，中英文案齐全）", async () => {
+  const hooks = await traePlugin()({})
+  assert.ok(Array.isArray(hooks.auth.options), "必须声明 auth.options 开关")
+  const opt = hooks.auth.options.find((o) => o.key === "agent_v5")
+  assert.ok(opt, "有 agent_v5 开关")
+  assert.equal(opt.default, true)
+  assert.ok(opt.label && opt.description)
+  assert.ok(opt.labels?.zh && opt.descriptions?.zh)
+  for (const o of hooks.auth.options) {
+    assert.equal(typeof o.key, "string")
+    assert.equal(typeof o.default, "boolean")
+  }
+})
+
 test("trae: 未登录 loader 返回 {}，models 退回该谱系静态子集", async () => {
   const hooks = await traePlugin()({})
   assert.deepEqual(await hooks.auth.loader(async () => ({})), {})
