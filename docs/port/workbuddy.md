@@ -196,3 +196,19 @@ node scripts/check.mjs
 - 校验：`workbuddy-turing` 8 → 9 条（新增 `parseWorkerResult` 协议解析），全量 **447/447/0**。
 - 未解决：官方主进程 token 长度约 1306–1314（Electron 主进程环境），ELECTRON_RUN_AS_NODE worker token 1362（环境/命令行/模块列表不同）；
   服务端是否要求"主进程那一份"未知。下一步候选：直接走 `desktopHost:getTuringDeviceToken` RPC 或 CDP 取官方 token 对照。
+
+
+---
+
+## 2026-12-31 0.6.20 真机小流量验证（18:28–18:38）
+
+- 经 magpie 网关对 `cpa-workbuddy/deepseek-v4.1-flash` 发 4 发（3 非流式 + 1 流式，均极短 prompt），全部落到**未受 0.6.18 污染**的 `18419467646`：
+  18:28:50 / 18:29:58 / 18:31:11 / 18:34:55 → **200**（1.2–1.5s，正常内容与 usage），无 401、无 12153、无 sign-in alert，expires 保持 2027-01-14。
+  对比 0.6.18：17:55:29 首发 200 → 17:55:36 第二发 401 → 17:56:00 12153 revoked。
+- 被 0.6.18 打过的两个号确认已死，且**重新登录也会被很快踢**（疑似账号级标记）：
+  - `134****5070`：17:55:29 首发后 401，refresh revoked。
+  - `14750479684`（uid 5709bfc0）：17:55:36 换号请求后也被吊销（18:22:38 的 12153）。18:31:23 重新登录出现新条目 `cpa-workbuddy#0u0lby`／`147****9684`，
+    18:33:53 首发 **200** → 18:34:55 **401** → 18:35:05 **12153 revoked** → 18:35:37 lapsed；18:36:37 再次重新登录、18:37:36 又 200。
+  - 结论：这两个号不要再拿去验证；重新登录状态不持久。
+- 官方主进程 token 对照未做成：从本 shell 直起 `WorkBuddy-app.exe` 秒退；走外层 `WorkBuddy.exe` 被 launcher 记 `nonzero-death` / `forwarded` 并弹过「WorkBuddy 修复」（已关闭，未改其安装）。
+- 结论：0.6.20（WorkBuddy-app.exe 官方 worker token）在未污染账号上连续 4 发 200 未触发吊销，明显优于 0.6.18；仍建议小流量、分账号观察。
