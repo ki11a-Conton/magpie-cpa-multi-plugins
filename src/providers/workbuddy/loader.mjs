@@ -2,7 +2,7 @@ import { jsonResponse, modelError } from "../../core/errors.mjs"
 import { baseFor, regionOf, staticModels } from "./context.mjs"
 import { conversationIds } from "./conversation.mjs"
 import { chatHeaders } from "./headers.mjs"
-import { prefetchTuringDeviceToken, turingEnforced, turingStatus, withTuringDeviceToken } from "./turing.mjs"
+import { prefetchTuringDeviceToken, turingEnforced, turingExpected, turingStatus, withTuringDeviceToken } from "./turing.mjs"
 import { prepareForAuth } from "./payload.mjs"
 import { modelRateLimitedUntil, renderResetAt, responseForUpstream } from "./errors.mjs"
 import { chatOnce, chatStream } from "./stream.mjs"
@@ -75,7 +75,9 @@ export function loaderHook() {
           const headers = chatHeaders(auth, { conversation })
 
           await withTuringDeviceToken(headers, auth)
-          if (!headers["x-device-token"] && turingEnforced(auth)) {
+          const hasDeviceToken = Boolean(headers["x-device-token"])
+          const turingTokenMissing = !hasDeviceToken && turingExpected(auth)
+          if (!hasDeviceToken && turingEnforced(auth)) {
             const st = turingStatus()
             return jsonResponse(
               {
@@ -84,8 +86,10 @@ export function loaderHook() {
                   code: "turing_token_unavailable",
                   message:
                     "WorkBuddy CN 需要 X-Device-Token（腾讯图灵盾），但本地拿不到设备令牌——请求没有发出，登录态保持原样、没有花 refresh token。" +
-                    `本地令牌源：有 SDK（版本 ${st.productVersion || "?"}），取令牌错误 ${st.error || "?"}。` +
-                    "请检查本机 WorkBuddy 安装是否完整；或设置环境变量 CPA_WORKBUDDY_TURING_FAIL_OPEN=1 允许无令牌放行。",
+                    `本地令牌源：${st.sdk ? `SDK ${st.productVersion || "?"}，取令牌错误 ${st.error || "?"}` : `没找到 turing-sdk（查过：${(st.searched || []).join(" ; ").slice(0, 600)}）`}。` +
+                    "请装/升级官方 WorkBuddy 桌面端（Windows 或 macOS，需含 native/turing-sdk）后重启 magpie；" +
+                    "自定义安装位置可用环境变量 CPA_WORKBUDDY_DIR 指向含 resources 的安装目录；" +
+                    "若你明确知道自己在做什么，可设环境变量 CPA_WORKBUDDY_TURING_FAIL_OPEN=1 强行无令牌放行（掉登录态风险自负）。",
                 },
               },
               503,
@@ -127,11 +131,12 @@ export function loaderHook() {
                 model: requested,
                 upstreamStatus: res.status,
                 wwwAuthenticate: res.headers.get("www-authenticate") ?? "",
+                turingTokenMissing,
               })
             }
 
             const wantsStream = parsed?.stream === true && init?.body !== undefined
-            const onError = (err) => frameResponse(err, { auth, model: requested })
+            const onError = (err) => frameResponse(err, { auth, model: requested, turingTokenMissing })
             const response = wantsStream
               ? await chatStream(res, { model: requested, auth, onError })
               : await chatOnce(res, { model: requested, auth, onError })

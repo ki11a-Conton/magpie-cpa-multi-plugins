@@ -1,3 +1,15 @@
+# Release v0.6.26
+
+**回退 0.6.25 的 fail-open + 无令牌场景的 401/续期保护 + SDK 探测诊断**（2027-01-01）
+
+- 朋友实测：机器**装了 WorkBuddy**，0.6.24 报 503，0.6.25 发一次对话就掉登录态。原因：0.6.25 无令牌也照发 → 上游 401（带 invalid_token）→ 被当登录失效。
+- `turingEnforced` 恢复按 realm：CN 无令牌 → 503 `turing_token_unavailable` + `kept`、**不发上游**。
+- 新增 `turingExpected(auth)` 与 `turingTokenMissing`：**没带设备令牌的请求收到 401（即使 `invalid_token`）→ `X-Magpie-Sign-In: kept`、code `turing_required_401`**，不判账号失效；续期在无令牌时不因 `refreshGone` 标 `signInExpired`。
+- SDK 探测加强：`readFlatVersion` 多读 `Resources/version`、`resources/build-id.txt`、`Resources/build-id.txt`；`turingStatus().searched` + 503 文案列出「查过哪些路径」；`CPA_WORKBUDDY_DIR` 可指定安装目录。
+- 测试 +1（fail-open 无令牌 401 → kept），全量 **459/459/0**。
+
+---
+
 # Release v0.6.25
 
 **修复：没有本地 Turing 令牌源时不再 503 拦死（自动 fail-open）**（2027-01-01）

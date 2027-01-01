@@ -186,6 +186,34 @@ test("workbuddy turing: CN 聊天拿不到设备令牌 → 503 turing_token_unav
   }
 })
 
+test("workbuddy turing: fail-open 无设备令牌发出后收到 401（即使 invalid_token）→ kept 不标失效", async () => {
+  _internals.reset()
+  _internals.setTestTokenSource(async () => "")
+  const prevFetch = globalThis.fetch
+  const prevFailOpen = process.env.CPA_WORKBUDDY_TURING_FAIL_OPEN
+  process.env.CPA_WORKBUDDY_TURING_FAIL_OPEN = "1"
+  globalThis.fetch = async () =>
+    new Response("", { status: 401, headers: { "www-authenticate": 'Bearer realm="copilot", error="invalid_token"' } })
+  try {
+    const { workbuddyPlugin } = await import("../src/providers/workbuddy/index.mjs")
+    const hooks = await workbuddyPlugin()({})
+    const auth = { access: "AT", metadata: { uid: "u-turing-401", region: "cn", domain: "www.codebuddy.cn" } }
+    const loader = await hooks.auth.loader(async () => auth)
+    const res = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] }),
+    })
+    assert.equal(res.status, 401)
+    assert.equal(res.headers.get("x-magpie-sign-in"), "kept")
+    assert.equal((await res.json()).error.code, "turing_required_401")
+  } finally {
+    globalThis.fetch = prevFetch
+    if (prevFailOpen === undefined) delete process.env.CPA_WORKBUDDY_TURING_FAIL_OPEN
+    else process.env.CPA_WORKBUDDY_TURING_FAIL_OPEN = prevFailOpen
+    _internals.reset()
+  }
+})
+
 test("workbuddy turing: 测试环境默认不触发真实 SDK（token 为空、无 error 头）", async () => {
   _internals.reset()
   assert.equal(await turingDeviceToken(), "")

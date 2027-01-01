@@ -287,3 +287,16 @@ node scripts/check.mjs
 - 修：`turingEnforced` 先 `ensureSdk()`，返回 null（找不到安装 / SDK 加载失败）→ 返回 false → **不拦，退回 0.6.23 的照发行为**（headers 里 `X-Device-Token-Error: -100005` 和官方 SDK 失败时同形）；只有 SDK 在、但这次取不到令牌才 503。新增 `turingStatus()`（sdk 有无 / sdkDir / worker / productVersion / error）并在 503 文案里带上版本与错误码。`CPA_WORKBUDDY_TURING_FAIL_OPEN=1` 仍可强制放行。
 - 验证（magpie-bun）：正常环境 `turingEnforced(cn)=true`（严格）；把 `LOCALAPPDATA` 指向空目录模拟没装 WorkBuddy → `false`、`turingStatus().sdk=false`。全量 **458/458/0**。
 - 给朋友的即时绕行：设 `CPA_WORKBUDDY_TURING_FAIL_OPEN=1`（用户环境变量，重启 magpie）或升级 0.6.25；根治：装官方 WorkBuddy 桌面端（要含 `native/turing-sdk`）。
+
+### 0.6.26：修 0.6.25 的 fail-open 反噬（无令牌照发 → 401 → 掉登录态）
+
+- 反馈：朋友机器**装了 WorkBuddy**，0.6.24 报 503（拿不到令牌），升级 0.6.25 后「发一次对话直接掉登录态」。
+- 推测路径（与代码相符）：他的机器上我们的 SDK 探测没命中（路径/版本布局不同）→ 0.6.25 自动 fail-open → 请求不带 `X-Device-Token` 发出 → WorkBuddy CN 回 401（带 `invalid_token`）→ 我们的 401 当「真登录失效」→ 账号标掉线 / 继而 refresh。
+- 修（0.6.26）：
+  1. 恢复 fail-closed 默认：CN 无令牌 → 503 `turing_token_unavailable` + `kept`，**不发上游**。
+  2. `turingTokenMissing = !hasDeviceToken && turingExpected(auth)` 传入 `responseForUpstream`：**无令牌发出的请求收到 401（即使 `invalid_token`）→ 401 + `X-Magpie-Sign-In: kept` + code `turing_required_401`**，绝不标账号失效；`frameResponse` 的 401 路径同样带。
+  3. 续期：`turingTokenMissing` 时 `refreshGone` 也不判 `signInExpired`（普通 Error，账号保留）。
+  4. 探测加强：`readFlatVersion` 增加 `Resources/version`、`resources/build-id.txt`、`Resources/build-id.txt`；`turingStatus().searched` + 503 文案列出查过的路径；`CPA_WORKBUDDY_DIR` 可指自定义安装目录。
+  5. `turingExpected` 忽略 `CPA_WORKBUDDY_TURING_FAIL_OPEN`，这样即使手动 fail-open 也保留 401/续期保护（测试环境下 disabled → 保护不启用，不影响旧断言）。
+- 测试 +1（fail-open 无令牌发出收到 invalid_token 401 → kept），全量 **459/459/0**。
+- 待朋友提供：系统（Win/macOS）、WorkBuddy 版本、安装路径，或 0.6.26 的 503 新文案（会列出 `查过：…` 的路径）→ 定位探测为何没命中。

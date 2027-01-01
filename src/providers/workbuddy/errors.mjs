@@ -195,6 +195,21 @@ export function responseForUpstream(status, text, ctx = {}) {
 
   const n = Number(status) || 0
   if (n === 401) {
+    if (ctx.turingTokenMissing) {
+      return jsonResponse(
+        {
+          error: {
+            type: "upstream_401_no_device_token",
+            code: "turing_required_401",
+            message:
+              "本次请求没有带 X-Device-Token（本机拿不到 WorkBuddy 的 Turing 设备令牌），WorkBuddy 因此回了 401 —— " +
+              `不能据此判定登录态失效；账号保持登录态、没有花 refresh token。请装/升级官方 WorkBuddy 桌面端（含原生 turing-sdk）后重启 magpie。原始：${detail}`,
+          },
+        },
+        401,
+        { "x-magpie-sign-in": "kept" },
+      )
+    }
     const tokenRefused = /invalid_token/i.test(String(ctx.wwwAuthenticate ?? ""))
     const code = tokenRefused ? 0 : businessCode(text)
     if (!tokenRefused && !code) {

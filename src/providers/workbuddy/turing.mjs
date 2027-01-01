@@ -142,10 +142,11 @@ function versionFromDir(dir) {
 }
 
 function readFlatVersion(installDir) {
-  for (const name of ["version", "resources/version"]) {
+  for (const name of ["version", "resources/version", "Resources/version", "resources/build-id.txt", "Resources/build-id.txt"]) {
     try {
       const v = readFileSync(join(installDir, name), "utf8").trim()
-      if (/^\d+\.\d+\.\d+/.test(v)) return v
+      const m = v.match(/^(\d+\.\d+\.\d+)/)
+      if (m) return m[1]
     } catch {
 
     }
@@ -161,12 +162,7 @@ function sdkDirOf(installDir) {
   return join(installDir, "resources", "app.asar.unpacked", "native", "turing-sdk")
 }
 
-function installCandidates() {
-
-  const out = []
-  if (process.env.CPA_WORKBUDDY_DIR) {
-    out.push({ dir: process.env.CPA_WORKBUDDY_DIR, version: versionFromDir(process.env.CPA_WORKBUDDY_DIR) })
-  }
+function installRoots() {
   const roots = []
   if (process.platform === "win32") {
     const local = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
@@ -178,6 +174,26 @@ function installCandidates() {
   } else {
     roots.push(join(homedir(), ".local", "share", "WorkBuddy"), "/opt/WorkBuddy")
   }
+  return roots
+}
+
+export function turingSearchPaths() {
+  const out = []
+  if (process.env.CPA_WORKBUDDY_DIR) out.push(process.env.CPA_WORKBUDDY_DIR)
+  for (const r of installRoots()) {
+    out.push(r)
+    out.push(join(r, "versions"))
+  }
+  return out
+}
+
+function installCandidates() {
+
+  const out = []
+  if (process.env.CPA_WORKBUDDY_DIR) {
+    out.push({ dir: process.env.CPA_WORKBUDDY_DIR, version: versionFromDir(process.env.CPA_WORKBUDDY_DIR) })
+  }
+  const roots = installRoots()
   for (const root of roots) {
     if (!existsSync(root)) continue
 
@@ -508,12 +524,16 @@ function realmAllows(auth) {
   return realm === "cn"
 }
 
+export function turingExpected(auth) {
+  if (disabled()) return false
+  if (!testTokenSource) ensureSdk()
+  return realmAllows(auth)
+}
+
 export function turingEnforced(auth) {
   if (disabled()) return false
   if (process.env.CPA_WORKBUDDY_TURING_FAIL_OPEN === "1") return false
-  if (testTokenSource) return true
-  if (!ensureSdk()) return false
-  return realmAllows(auth)
+  return turingExpected(auth)
 }
 
 export function turingStatus() {
@@ -524,6 +544,7 @@ export function turingStatus() {
     worker: state.worker ? state.worker.worker : "",
     productVersion: state.productVersion || "",
     error: state.error || "",
+    searched: turingSearchPaths(),
   }
 }
 
