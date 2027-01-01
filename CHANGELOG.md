@@ -1,3 +1,16 @@
+# Release v0.6.24
+
+**WorkBuddy 防掉登录态：学社区版 0.2.104 + `wscffaa/magpie-workbuddy-turing`**（2027-01-01）
+
+- **裸 401 不标登录失效**（社区版 0.2.100/0.2.104）：401 若 `WWW-Authenticate` 没有 `invalid_token`、body 也没有 WorkBuddy 数字业务码（APISIX HTML 401、空体、无 code JSON），返回 401 + `X-Magpie-Sign-In: kept`，error code `upstream_bare_401`，**不触发 refresh、不标账号**；只有 `invalid_token` 或带业务码的 401 才是 `sign_in_expired`。
+- **续期失败分类**（`refreshGone`）：仅 `invalid_grant` 或（`revoked` 且 code 12153 / HTTP 401）算登录失效；单独的 12153、5xx、429、网络错都按暂时失败保留账号。
+- **续期与登录也带 `X-Device-Token`**：`refresh.mjs`、`login.mjs`（state/token/account）之前没带，现补齐（`wscffaa` 的 5 处钩子：OAuth+续期、额度/签到、`/v3/config`、语音、聊天）。
+- **CN 拿不到设备令牌 fail-closed**：聊天 503 `turing_token_unavailable` + `X-Magpie-Sign-In: kept`，**不发上游**；续期抛普通错误、保留账号；`CPA_WORKBUDDY_TURING_FAIL_OPEN=1` 可退回旧行为（`turingEnforced(auth)`）。
+- 文档补充「不要官方桌面端和 magpie 同时登同一号（抢刷一次性 refresh token）」「magpie 侧建议 maxRPM 4–5 / maxSessions 2 / trayUsageEvery ≥ 30min」。
+- 测试 +4，全量 **458 / 458 / 0**。
+
+---
+
 # Release v0.6.23
 
 **WorkBuddy 行为层节流：同账号 FIFO 串行 + 最小间隔 1200ms**（2026-12-31）

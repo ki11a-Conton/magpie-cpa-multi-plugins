@@ -81,6 +81,37 @@ test("workbuddy: 402 积分耗尽 → 401 sign-in（账号级，宿主会退避�
   }
 })
 
+test("workbuddy: 裸 401（APISIX HTML，无 invalid_token、无业务码）→ 401 + X-Magpie-Sign-In: kept，不标账号失效", async () => {
+  const html =
+    "<html><head><title>401 Authorization Required</title></head><body><center><h1>401 Authorization Required</h1></center><hr><center>openresty</center></body></html>"
+  const fake = installFetch(() => new Response(html, { status: 401, headers: { "content-type": "text/html" } }))
+  try {
+    const res = await chat()
+    assert.equal(res.status, 401)
+    assert.equal(res.headers.get("x-magpie-sign-in"), "kept", "宿主看到 kept 不会把账号标成登录失效")
+    const body = await res.json()
+    assert.equal(body.error.code, "upstream_bare_401")
+    assert.notEqual(body.error.code, "sign_in_expired")
+    assert.match(body.error.message, /没有花 refresh token/)
+  } finally {
+    fake.restore()
+  }
+})
+
+test("workbuddy: 401 带 WWW-Authenticate: invalid_token → 真登录失效（不是 kept）", async () => {
+  const fake = installFetch(
+    () => new Response("", { status: 401, headers: { "www-authenticate": 'Bearer realm="copilot", error="invalid_token"' } }),
+  )
+  try {
+    const res = await chat()
+    assert.equal(res.status, 401)
+    assert.equal(res.headers.get("x-magpie-sign-in"), null)
+    assert.equal((await res.json()).error.code, "sign_in_expired")
+  } finally {
+    fake.restore()
+  }
+})
+
 test("workbuddy: 11128 渠道风控 / 413 超长 / 裸 403 WAF 都是请求级（400），账号不受罚", async () => {
   resetRateLimits()
   for (const [status, body, code] of [
@@ -214,8 +245,14 @@ test("workbuddy: refresh 带 X-Refresh-Token 头、合并回 metadata（不丢 u
   }
 })
 
-test("workbuddy: refresh 被上游拒绝 → signIn: expired（让宿主标账号，而不是无限重试）", async () => {
-  const fake = installFetch(() => new Response('{"code":12153,"msg":"Offline user session not found"}', { status: 400 }))
+test("workbuddy: refresh 被上游明确撤销（12153 + invalid_grant/revoked）→ signIn: expired", async () => {
+  const fake = installFetch(
+    () =>
+      new Response(
+        '{"code":12153,"msg":"12153:refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)"}',
+        { status: 400 },
+      ),
+  )
   try {
     const hooks = await workbuddyPlugin()({})
     // 用另一个账号身份：续期锁会把「同账号」的成功结果回放 60 秒（那是正确行为），
@@ -223,6 +260,19 @@ test("workbuddy: refresh 被上游拒绝 → signIn: expired（让宿主标账�
     await assert.rejects(
       () => hooks.auth.refresh({ ...AUTH, metadata: { ...AUTH.metadata, uid: "200002" } }),
       (err) => err.signIn === "expired",
+    )
+  } finally {
+    fake.restore()
+  }
+})
+
+test("workbuddy: refresh 只有 12153、文本没有 invalid_grant/revoked → 不算登录失效（账号保留）", async () => {
+  const fake = installFetch(() => new Response('{"code":12153,"msg":"Offline user session not found"}', { status: 400 }))
+  try {
+    const hooks = await workbuddyPlugin()({})
+    await assert.rejects(
+      () => hooks.auth.refresh({ ...AUTH, metadata: { ...AUTH.metadata, uid: "200003" } }),
+      (err) => err.signIn !== "expired",
     )
   } finally {
     fake.restore()

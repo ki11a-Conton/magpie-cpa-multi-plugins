@@ -2,9 +2,16 @@ import { createRefreshLock } from "../../core/refresh-lock.mjs"
 import { signInExpired } from "../../core/errors.mjs"
 import { baseFor, platformOf, regionOf } from "./context.mjs"
 import { loginHeaders } from "./headers.mjs"
+import { turingEnforced, withTuringDeviceToken } from "./turing.mjs"
 import { truncate } from "./util.mjs"
 
 const lock = createRefreshLock()
+
+export function refreshGone(status, text) {
+  const s = String(text ?? "")
+  if (/invalid_grant/i.test(s)) return true
+  return (businessCode(s) === 12153 || Number(status) === 401) && /revoked/i.test(s)
+}
 
 export function refreshHook() {
   return async (auth) => {
@@ -34,6 +41,13 @@ export function refreshHook() {
       }
       if (meta.enterpriseId) headers["x-enterprise-id"] = String(meta.enterpriseId)
 
+      await withTuringDeviceToken(headers, auth)
+      if (!headers["x-device-token"] && turingEnforced(auth)) {
+        throw new Error(
+          "续期请求需要 X-Device-Token（腾讯图灵盾），但本地拿不到设备令牌——本次没有发送续期请求，账号保留、稍后重试。",
+        )
+      }
+
       let res
       try {
         res = await fetch(`${base}/v2/plugin/auth/token/refresh`, {
@@ -49,13 +63,24 @@ export function refreshHook() {
       const text = await res.text()
 
       if (res.status === 401 || res.status === 403) {
-
-        throw signInExpired(`CodeBuddy 续期被拒绝（HTTP ${res.status}）：${truncate(text, 160)}`)
+        if (refreshGone(res.status, text)) {
+          throw signInExpired(`CodeBuddy 续期被拒绝（HTTP ${res.status}）：${truncate(text, 160)}`)
+        }
+        throw new Error(
+          `CodeBuddy 续期被拒（HTTP ${res.status}，但文本里没有 invalid_grant / revoked，不能判定登录失效，账号保留、稍后重试）：${truncate(text, 160)}`,
+        )
       }
       if (res.status === 400 || res.status === 404 || res.status === 422) {
 
         const code = businessCode(text)
-        if (code) throw signInExpired(`CodeBuddy 续期被拒绝（code=${code}）：${truncate(text, 160)}`)
+        if (code) {
+          if (refreshGone(res.status, text)) {
+            throw signInExpired(`CodeBuddy 续期被拒绝（code=${code}）：${truncate(text, 160)}`)
+          }
+          throw new Error(
+            `CodeBuddy 续期被拒（code=${code}，但文本里没有 invalid_grant / revoked，不能判定登录失效，账号保留、稍后重试）：${truncate(text, 160)}`,
+          )
+        }
       }
       if (!res.ok) {
         throw new Error(`续期失败（HTTP ${res.status}）：${truncate(text, 160)}`)
@@ -68,7 +93,12 @@ export function refreshHook() {
         throw new Error(`续期接口返回的不是 JSON（${res.status}）：${truncate(text, 160)}`)
       }
       if (Number(json?.code ?? 0) !== 0) {
-        throw signInExpired(`CodeBuddy 续期失败（code=${json?.code}）：${truncate(json?.msg ?? text, 160)}`)
+        if (refreshGone(res.status, text)) {
+          throw signInExpired(`CodeBuddy 续期失败（code=${json?.code}）：${truncate(json?.msg ?? text, 160)}`)
+        }
+        throw new Error(
+          `CodeBuddy 续期失败（code=${json?.code}，但文本里没有 invalid_grant / revoked，不能判定登录失效，账号保留、稍后重试）：${truncate(json?.msg ?? text, 160)}`,
+        )
       }
 
       const data = json?.data ?? json

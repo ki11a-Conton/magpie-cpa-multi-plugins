@@ -2,6 +2,7 @@ import { createServer } from "node:http"
 
 import { baseFor, normalizeRegion } from "./context.mjs"
 import { loginHeaders } from "./headers.mjs"
+import { withTuringDeviceToken } from "./turing.mjs"
 import { stringish, truncate, uidFromToken } from "./util.mjs"
 
 const LOGIN_TTL_MS = 5 * 60_000
@@ -12,6 +13,7 @@ export async function startLogin(opts) {
   const region = normalizeRegion(opts.region)
   const base = baseFor(region)
   const headers = loginHeaders(region)
+  await withTuringDeviceToken(headers, { metadata: { region } })
   const timeout = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 30_000
 
   const res = await fetch(`${base}/v2/plugin/auth/state?platform=${encodeURIComponent(opts.platform)}`, {
@@ -35,6 +37,7 @@ export async function startLogin(opts) {
 export async function waitForLogin(flow) {
   const base = baseFor(flow.region)
   const headers = loginHeaders(flow.region)
+  await withTuringDeviceToken(headers, { metadata: { region: flow.region } })
   const deadline = Date.now() + LOGIN_TTL_MS
 
   for (;;) {
@@ -75,6 +78,7 @@ export async function waitForLogin(flow) {
 
 async function fetchAccount(base, flow, accessToken) {
   const headers = { ...loginHeaders(flow.region), authorization: `Bearer ${accessToken}` }
+  await withTuringDeviceToken(headers, { metadata: { region: flow.region } })
   let lastErr = null
   for (let attempt = 0; attempt <= ACCOUNT_RETRY_DELAYS_MS.length; attempt++) {
     if (attempt > 0) await pause(ACCOUNT_RETRY_DELAYS_MS[attempt - 1], flow.signal)

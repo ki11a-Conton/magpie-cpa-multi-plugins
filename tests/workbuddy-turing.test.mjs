@@ -158,6 +158,34 @@ test("workbuddy turing: worker 环境洗白（丢 CPA_*/DSH_* 宿主变量，只
   }
 })
 
+test("workbuddy turing: CN 聊天拿不到设备令牌 → 503 turing_token_unavailable + kept，不发上游", async () => {
+  _internals.reset()
+  _internals.setTestTokenSource(async () => "")
+  const prevFetch = globalThis.fetch
+  let called = 0
+  globalThis.fetch = async () => {
+    called += 1
+    return new Response("{}", { status: 200 })
+  }
+  try {
+    const { workbuddyPlugin } = await import("../src/providers/workbuddy/index.mjs")
+    const hooks = await workbuddyPlugin()({})
+    const auth = { access: "AT", metadata: { uid: "u-turing-503", region: "cn", domain: "www.codebuddy.cn" } }
+    const loader = await hooks.auth.loader(async () => auth)
+    const res = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] }),
+    })
+    assert.equal(res.status, 503)
+    assert.equal(res.headers.get("x-magpie-sign-in"), "kept")
+    assert.equal((await res.json()).error.code, "turing_token_unavailable")
+    assert.equal(called, 0, "令牌不可用时请求不应发到上游")
+  } finally {
+    globalThis.fetch = prevFetch
+    _internals.reset()
+  }
+})
+
 test("workbuddy turing: 测试环境默认不触发真实 SDK（token 为空、无 error 头）", async () => {
   _internals.reset()
   assert.equal(await turingDeviceToken(), "")

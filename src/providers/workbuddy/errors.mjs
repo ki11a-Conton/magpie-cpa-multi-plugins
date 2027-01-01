@@ -195,6 +195,23 @@ export function responseForUpstream(status, text, ctx = {}) {
 
   const n = Number(status) || 0
   if (n === 401) {
+    const tokenRefused = /invalid_token/i.test(String(ctx.wwwAuthenticate ?? ""))
+    const code = tokenRefused ? 0 : businessCode(text)
+    if (!tokenRefused && !code) {
+      return jsonResponse(
+        {
+          error: {
+            type: "upstream_401_bare",
+            code: "upstream_bare_401",
+            message:
+              `上游返回 401，但既没有 invalid_token 也没有 WorkBuddy 业务码（裸 401）——不能据此判定登录态失效；` +
+              `账号保持原样、没有花 refresh token。原始：${detail}`,
+          },
+        },
+        401,
+        { "x-magpie-sign-in": "kept" },
+      )
+    }
     return jsonResponse(
       {
         error: {

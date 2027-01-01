@@ -257,3 +257,25 @@ node scripts/check.mjs
   - 兜底：`maxHoldMs` 默认 10 分钟，超时强制放行（防 body 没人消费卡死）；`CPA_WORKBUDDY_THROTTLE=0` 关闭；`CPA_WORKBUDDY_MIN_GAP_MS` 调间隔；`NODE_TEST_CONTEXT` 下默认关（测试用 `_internals.setPolicy({enabled:true})` 打开）。
 - `loader.mjs`：rate-limit（6004 本地注册表）检查之后 `await acquireAccountSlot(uid, init?.signal)`；拿到 `Response` 后 `handedOff=true; return holdResponse(response, releaseOnce)`，异常路径 `finally` 里 release；节流关闭时 `acquireAccountSlot` 返回 `null`，直接返回原 Response 不包流。
 - 测试：新增 `tests/workbuddy-throttle.test.mjs` 5 条（串行+间隔、跨账号不阻塞、holdResponse 读完/cancel/无 body、loader 集成「第一发流没读完第二发打不到上游」、默认策略），全量 **454/454/0**（`--test-timeout=90000`；用 60s 会把 zai 那条「默认等 60s」测试误伤成超时）。
+
+---
+
+## 2027-01-01 0.6.24：学社区版 + magpie-workbuddy-turing 修「掉登录态」
+
+参考：
+- `magpie-community/plugins` → `packages/workbuddy` 0.2.104（#2156/#3100）：*a chat's 401 that names no reason spends no refresh token*；0.2.100（#3143）：*a bare 401 needn't spend the refresh token*。README「401 处置」整段。
+- `wscffaa/magpie-workbuddy-turing`（0.2.92-turing.6）：Turing Shield `X-Device-Token` 跨平台实现 + `README.md` §「12 月 25 日腾讯图灵盾风控变动分析」「401/12153 处置与恢复核验」+ `scripts/configure-magpie.mjs` 防掉线调参 + 提交 `a6a805ce`「隔离账号续期状态」。
+
+学到的关键结论（都落到了代码里）：
+1. **一个没有 `invalid_token`（WWW-Authenticate）也没有 WorkBuddy 数字业务码的 401，不是登录失效的凭据**。社区版实测：WorkBuddy 的前门（APISIX）对「它不收的 token」才回 `401 + WWW-Authenticate: Bearer realm="copilot", error="invalid_token"`；也有路径对**有效**登录回裸 401。对裸 401 去 refresh，一次失败的 refresh 可能把整个登录 12153 revoke。→ 裸 401 → `X-Magpie-Sign-In: kept`，account 保持，不花 refresh token。
+   - 我们 17:55:36 被踢那次，收到的正是 **APISIX `401 Authorization Required` HTML**（无 invalid_token、无 code）；旧代码把它当 `sign_in_expired` → magpie 标号 → `auth.refresh` → 12153 revoked。这条路径与社区版修复前一致。
+2. **续期失败只认 `invalid_grant`，或 `revoked` 且 12153/401**；只出现 12153（通用刷新失败码）不算撤销。其它（5xx/429/网络）是暂时故障，保留账号稍后重试。
+3. **续期/登录也要 `X-Device-Token`**（图灵盾）。该仓库：`/v2/plugin/auth/state`、`/v2/plugin/auth/token`、续期、额度、`/v3/config`、语音、聊天共 5 处钩子都要带；我们之前只在 checkin/usage/models/chat 带，**refresh/login 没带**。已补 `withTuringDeviceToken` 到 `refresh.mjs` 与 `login.mjs` 的 state/token/account。
+4. **CN 个人号拿不到设备令牌时 fail-closed**（该仓库默认行为：`503 turing_token_unavailable`、保留登录；`MAGPIE_WORKBUDDY_FAIL_OPEN=1` 才放行）。我们旧逻辑是拿不到也照发（可能 401 → 标号 → refresh 没带 token → 12153）。已加 `turingEnforced(auth)` + loader 503 + refresh 普通 Error；`CPA_WORKBUDDY_TURING_FAIL_OPEN=1` 放行。
+5. **进程/客户端竞争**：同一账号不要同时在官方桌面端和 magpie 登（两边抢一次性 refresh token，掉得更快）；magpie 里也不要有第二个 workbuddy 插件同时登录同号（本机 `@magpie-community/opencode-workbuddy-auth` 的 `workbuddy` 目前 not signed in，OK）。magpie 侧建议 `maxRPM 4-5`、`maxSessions 2`、`trayUsageEvery ≥ 30`；掉线后别批量秒重登（可能 401→11140）。
+6. 该仓库还做了账号级状态隔离（`a6a805ce`）：续期结果按账号核对、保存后读回；锁忙且登录过期时 503 等待，不标死。我们的 `refresh-lock` 是进程内 in-flight + 60s 回放，跨进程不隔离——记录为后续可改进项。
+
+改动：
+- `errors.mjs` 401 分支三分（裸 401 kept / invalid_token 或带码 → sign_in_expired）。
+- `refresh.mjs` `refreshGone()` 判定 + 设备令牌 + 无令牌不发；`login.mjs` 三处请求带令牌；`turing.mjs` 新增 `turingEnforced(auth)`。
+- 测试：errors +3（裸 401 kept、invalid_token 真失效、12153 非撤销不 expired）、turing +1（CN 无令牌 → 503 kept 且不发上游），全量 **458/458/0**。

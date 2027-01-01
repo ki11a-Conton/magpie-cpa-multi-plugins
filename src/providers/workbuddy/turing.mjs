@@ -508,6 +508,13 @@ function realmAllows(auth) {
   return realm === "cn"
 }
 
+export function turingEnforced(auth) {
+  if (disabled()) return false
+  if (process.env.CPA_WORKBUDDY_TURING_FAIL_OPEN === "1") return false
+  if (!testTokenSource) ensureSdk()
+  return realmAllows(auth)
+}
+
 export async function turingDeviceToken() {
   if (disabled()) return ""
   if (!testTokenSource) ensureSdk()
