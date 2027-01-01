@@ -1,3 +1,14 @@
+# Release v0.6.27
+
+**WorkBuddy 安装探测放宽 + 诊断脚本**（2027-01-01）
+
+- 朋友反馈：电脑上装了 WorkBuddy，但 0.6.26 仍报 `503 turing_token_unavailable`。此前只认固定的几个根目录（`%LOCALAPPDATA%\Programs\WorkBuddy`、`%LOCALAPPDATA%\WorkBuddy`、`%ProgramFiles%\WorkBuddy`、`%ProgramFiles(x86)%\WorkBuddy`）。
+- `installRoots()` 现在会**扫描同级目录**里任何含 `workbuddy`/`codebuddy` 的文件夹：`%LOCALAPPDATA%\Programs`、`%LOCALAPPDATA%`、`%ProgramFiles%`、`%ProgramFiles(x86)%`、`%ProgramW6432%`；macOS 扫 `/Applications`、`~/Applications` 下 `*.app/Contents`；Linux 扫 `~/.local/share`、`/opt`、`XDG_DATA_HOME`。
+- 新增 `scripts/diag-workbuddy.mjs`：打印 platform/runtime/相关环境变量、`turingStatus()`（sdk/sdkDir/worker/productVersion/error）和 `turingSearchPaths()` 每个路径是否存在 —— 让朋友跑一下即可定位。
+- 测试 459/459/0。
+
+---
+
 # Release v0.6.26
 
 **回退 0.6.25 的 fail-open + 无令牌场景的 401/续期保护 + SDK 探测诊断**（2027-01-01）

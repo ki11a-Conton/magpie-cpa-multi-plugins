@@ -162,6 +162,24 @@ function sdkDirOf(installDir) {
   return join(installDir, "resources", "app.asar.unpacked", "native", "turing-sdk")
 }
 
+function workbuddySiblings(base, withAppBundle = false) {
+  const out = []
+  try {
+    for (const name of readdirSync(base)) {
+      if (!/workbuddy|codebuddy/i.test(name)) continue
+      const p = join(base, name)
+      if (withAppBundle && /\.app$/i.test(name)) {
+        out.push(join(p, "Contents"))
+      } else {
+        out.push(p)
+      }
+    }
+  } catch {
+
+  }
+  return out
+}
+
 function installRoots() {
   const roots = []
   if (process.platform === "win32") {
@@ -169,12 +187,19 @@ function installRoots() {
     roots.push(join(local, "Programs", "WorkBuddy"), join(local, "WorkBuddy"))
     if (process.env.ProgramFiles) roots.push(join(process.env.ProgramFiles, "WorkBuddy"))
     if (process.env["ProgramFiles(x86)"]) roots.push(join(process.env["ProgramFiles(x86)"], "WorkBuddy"))
+    if (process.env.ProgramW6432) roots.push(join(process.env.ProgramW6432, "WorkBuddy"))
+    for (const base of [join(local, "Programs"), local, process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.ProgramW6432]) {
+      if (base) roots.push(...workbuddySiblings(base))
+    }
   } else if (process.platform === "darwin") {
     roots.push("/Applications/WorkBuddy.app/Contents", join(homedir(), "Applications", "WorkBuddy.app", "Contents"))
+    for (const base of ["/Applications", join(homedir(), "Applications")]) roots.push(...workbuddySiblings(base, true))
   } else {
     roots.push(join(homedir(), ".local", "share", "WorkBuddy"), "/opt/WorkBuddy")
+    if (process.env.XDG_DATA_HOME) roots.push(join(process.env.XDG_DATA_HOME, "WorkBuddy"))
+    for (const base of [join(homedir(), ".local", "share"), "/opt"]) roots.push(...workbuddySiblings(base))
   }
-  return roots
+  return [...new Set(roots)]
 }
 
 export function turingSearchPaths() {

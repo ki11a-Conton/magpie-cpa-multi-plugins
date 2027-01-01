@@ -300,3 +300,9 @@ node scripts/check.mjs
   5. `turingExpected` 忽略 `CPA_WORKBUDDY_TURING_FAIL_OPEN`，这样即使手动 fail-open 也保留 401/续期保护（测试环境下 disabled → 保护不启用，不影响旧断言）。
 - 测试 +1（fail-open 无令牌发出收到 invalid_token 401 → kept），全量 **459/459/0**。
 - 待朋友提供：系统（Win/macOS）、WorkBuddy 版本、安装路径，或 0.6.26 的 503 新文案（会列出 `查过：…` 的路径）→ 定位探测为何没命中。
+
+### 0.6.27：探测放宽 + diag 脚本
+
+- 0.6.26 反馈：朋友 Win 上装了 WorkBuddy 仍 503。加强 `installRoots()`：对 `%LOCALAPPDATA%\Programs`、`%LOCALAPPDATA%`、`%ProgramFiles%`、`%ProgramFiles(x86)%`、`%ProgramW6432%` 列目录，把名字里含 `workbuddy`/`codebuddy`（不分大小写）的目录都加为候选；macOS 扫 `/Applications`、`~/Applications` 的 `*.app/Contents`；Linux 扫 `~/.local/share`、`/opt`、`XDG_DATA_HOME`。候选仍要求 `resources|Resources/app.asar.unpacked/native/turing-sdk/index.cjs` 存在。
+- 新增 `scripts/diag-workbuddy.mjs`：输出 platform/runtime/env、`turingStatus()`（sdk/sdkDir/worker/productVersion/error）与 `turingSearchPaths()` 是否存在。
+- 测试仍 459/459/0。
