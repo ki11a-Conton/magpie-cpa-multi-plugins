@@ -511,8 +511,20 @@ function realmAllows(auth) {
 export function turingEnforced(auth) {
   if (disabled()) return false
   if (process.env.CPA_WORKBUDDY_TURING_FAIL_OPEN === "1") return false
-  if (!testTokenSource) ensureSdk()
+  if (testTokenSource) return true
+  if (!ensureSdk()) return false
   return realmAllows(auth)
+}
+
+export function turingStatus() {
+  if (!testTokenSource) ensureSdk()
+  return {
+    sdk: Boolean(state.sdk) || Boolean(testTokenSource),
+    sdkDir: state.sdkDir || "",
+    worker: state.worker ? state.worker.worker : "",
+    productVersion: state.productVersion || "",
+    error: state.error || "",
+  }
 }
 
 export async function turingDeviceToken() {

@@ -2,7 +2,7 @@ import { jsonResponse, modelError } from "../../core/errors.mjs"
 import { baseFor, regionOf, staticModels } from "./context.mjs"
 import { conversationIds } from "./conversation.mjs"
 import { chatHeaders } from "./headers.mjs"
-import { prefetchTuringDeviceToken, turingEnforced, withTuringDeviceToken } from "./turing.mjs"
+import { prefetchTuringDeviceToken, turingEnforced, turingStatus, withTuringDeviceToken } from "./turing.mjs"
 import { prepareForAuth } from "./payload.mjs"
 import { modelRateLimitedUntil, renderResetAt, responseForUpstream } from "./errors.mjs"
 import { chatOnce, chatStream } from "./stream.mjs"
@@ -76,13 +76,16 @@ export function loaderHook() {
 
           await withTuringDeviceToken(headers, auth)
           if (!headers["x-device-token"] && turingEnforced(auth)) {
+            const st = turingStatus()
             return jsonResponse(
               {
                 error: {
                   type: "upstream_error",
                   code: "turing_token_unavailable",
                   message:
-                    "WorkBuddy CN 需要 X-Device-Token（腾讯图灵盾），但本地拿不到设备令牌——请求没有发出，登录态保持原样、没有花 refresh token。请检查本机 WorkBuddy 安装是否完整，或设置 CPA_WORKBUDDY_TURING_FAIL_OPEN=1 允许无令牌放行。",
+                    "WorkBuddy CN 需要 X-Device-Token（腾讯图灵盾），但本地拿不到设备令牌——请求没有发出，登录态保持原样、没有花 refresh token。" +
+                    `本地令牌源：有 SDK（版本 ${st.productVersion || "?"}），取令牌错误 ${st.error || "?"}。` +
+                    "请检查本机 WorkBuddy 安装是否完整；或设置环境变量 CPA_WORKBUDDY_TURING_FAIL_OPEN=1 允许无令牌放行。",
                 },
               },
               503,

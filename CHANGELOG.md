@@ -1,3 +1,14 @@
+# Release v0.6.25
+
+**修复：没有本地 Turing 令牌源时不再 503 拦死（自动 fail-open）**（2027-01-01）
+
+- 0.6.24 的 fail-closed 过严：机器没装 WorkBuddy 桌面端 / 版本里没有 `native/turing-sdk` / 不支持的平台 → 所有 CN 聊天请求被 `503 turing_token_unavailable` 拦死。
+- `turingEnforced(auth)` 现在先看 `ensureSdk()`：**找不到任何令牌源 → 返回 false，不拦**，退回 0.6.23 的照发行为（headers 带 `X-Device-Token-Error: -100005`，与官方 SDK 失败同形）；只有「SDK 在，但这次取不到令牌」才 503。
+- 新增 `turingStatus()`，503 文案带上本地 SDK 版本与取令牌错误码，便于排查；`CPA_WORKBUDDY_TURING_FAIL_OPEN=1` 仍可强制放行。
+- 验证：normal env `turingEnforced(cn)=true`；模拟无 WorkBuddy（LOCALAPPDATA 指向空目录）→ `false`。测试 458/458/0。
+
+---
+
 # Release v0.6.24
 
 **WorkBuddy 防掉登录态：学社区版 0.2.104 + `wscffaa/magpie-workbuddy-turing`**（2027-01-01）

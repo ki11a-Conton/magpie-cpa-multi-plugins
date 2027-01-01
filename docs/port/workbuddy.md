@@ -279,3 +279,11 @@ node scripts/check.mjs
 - `errors.mjs` 401 分支三分（裸 401 kept / invalid_token 或带码 → sign_in_expired）。
 - `refresh.mjs` `refreshGone()` 判定 + 设备令牌 + 无令牌不发；`login.mjs` 三处请求带令牌；`turing.mjs` 新增 `turingEnforced(auth)`。
 - 测试：errors +3（裸 401 kept、invalid_token 真失效、12153 非撤销不 expired）、turing +1（CN 无令牌 → 503 kept 且不发上游），全量 **458/458/0**。
+
+### 0.6.25：修正 0.6.24 的 fail-closed 过严（无令牌源自动 fail-open）
+
+- 反馈：朋友机器上用 0.6.24 报 `HTTP 503 turing_token_unavailable`（WorkBuddy CN 需要 X-Device-Token…本地拿不到设备令牌）。
+- 原因：0.6.24 `turingEnforced(auth)` 只看 `realmAllows`，**不管本机有没有令牌源** → 没装 WorkBuddy 桌面端 / 版本里没有 `native/turing-sdk` / Linux 等不支持的平台，所有 CN 请求都被 503 拦死。
+- 修：`turingEnforced` 先 `ensureSdk()`，返回 null（找不到安装 / SDK 加载失败）→ 返回 false → **不拦，退回 0.6.23 的照发行为**（headers 里 `X-Device-Token-Error: -100005` 和官方 SDK 失败时同形）；只有 SDK 在、但这次取不到令牌才 503。新增 `turingStatus()`（sdk 有无 / sdkDir / worker / productVersion / error）并在 503 文案里带上版本与错误码。`CPA_WORKBUDDY_TURING_FAIL_OPEN=1` 仍可强制放行。
+- 验证（magpie-bun）：正常环境 `turingEnforced(cn)=true`（严格）；把 `LOCALAPPDATA` 指向空目录模拟没装 WorkBuddy → `false`、`turingStatus().sdk=false`。全量 **458/458/0**。
+- 给朋友的即时绕行：设 `CPA_WORKBUDDY_TURING_FAIL_OPEN=1`（用户环境变量，重启 magpie）或升级 0.6.25；根治：装官方 WorkBuddy 桌面端（要含 `native/turing-sdk`）。
